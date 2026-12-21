@@ -49,7 +49,7 @@ enum FilePresentation {
         case .audio: return .artwork("audio")
         case .video: return .artwork("video")
         case .pdf: return .artwork("pdf")
-        case .text: return .artwork("text")
+        case .html, .text: return .artwork("text")
         case .document, .sqlite, .binary, nil:
             let declared = UTType(filenameExtension: ext).map { !$0.isDynamic } ?? false
             return declared ? .device(ext) : .artwork("document")

@@ -74,18 +74,19 @@ final class RootSplitViewController: UISplitViewController {
         }
     }
 
-    private func makeSidebarToggle() -> UIBarButtonItem {
-        makeBarItem(systemName: "sidebar.leading", title: String(localized: "Places"), id: "sidebar") { [weak self] in
-            guard let self else { return }
+    private func makeSidebarToggle(for source: UIViewController? = nil) -> UIBarButtonItem {
+        makeBarItem(systemName: "sidebar.leading", title: String(localized: "Places"), id: "sidebar") { [weak self, weak source] in
+            guard let self, source.map({ $0 === self.content.visibleTop }) != false else { return }
             if isCollapsed { presentSidebar() }
             else if displayMode == .secondaryOnly { show(.primary) }
             else { hide(.primary) }
         }
     }
 
-    private func makeNavigationBack() -> UIBarButtonItem {
-        makeBarItem(systemName: "chevron.backward", title: String(localized: "Back"), id: "back") { [weak self] in
-            self?.navigateBack()
+    private func makeNavigationBack(for source: UIViewController) -> UIBarButtonItem {
+        makeBarItem(systemName: "chevron.backward", title: String(localized: "Back"), id: "back") { [weak self, weak source] in
+            guard let source else { return }
+            self?.navigateBack(from: source)
         }
     }
 
@@ -102,28 +103,28 @@ final class RootSplitViewController: UISplitViewController {
         leadingItems: [UIBarButtonItem]? = nil,
     ) {
         let item = controller.navigationItem
-        let toggle = cachedItem(in: sidebarToggles, for: controller, make: makeSidebarToggle)
-        let back = cachedItem(in: navigationBacks, for: controller, make: makeNavigationBack)
+        let toggle = cachedItem(in: sidebarToggles, for: controller) { makeSidebarToggle(for: controller) }
+        let back = cachedItem(in: navigationBacks, for: controller) { makeNavigationBack(for: controller) }
         let inSidebar = !isCollapsed && (announcedDisplayMode ?? displayMode) != .secondaryOnly
         toggle.image = UIImage(systemName: isCollapsed ? "bookmark" : "sidebar.leading")
         var buttons = (leadingItems ?? item.leftBarButtonItems ?? []).filter { $0 !== toggle && $0 !== back }
         if !controller.isEditing, !item.hidesBackButton {
             if !ancestors.isEmpty, buttons.isEmpty {
                 back.menu = UIMenu(children: ancestors.reversed().map { destination in
-                    UIAction(title: destination.navigationItem.title ?? destination.title ?? String(localized: "Back")) { [weak self, weak destination] _ in
-                        guard let destination else { return }
-                        self?.navigateBack(to: destination)
+                    UIAction(title: destination.navigationItem.title ?? destination.title ?? String(localized: "Back")) { [weak self, weak controller, weak destination] _ in
+                        guard let controller, let destination else { return }
+                        self?.navigateBack(from: controller, to: destination)
                     }
                 })
                 buttons.insert(back, at: 0)
-            } else if ancestors.isEmpty, buttons.isEmpty,
-                      let browser = controller as? FileBrowserViewController, hasParent(browser.directory)
-            {
+            } else if ancestors.isEmpty, buttons.isEmpty, parentFolder(for: controller) != nil {
                 back.menu = nil
                 buttons.insert(back, at: 0)
             }
             navigation.interactivePopGestureRecognizer?.delegate = self
-            if !inSidebar, controller is FileBrowserViewController { buttons.append(toggle) }
+            if !inSidebar, controller is FileBrowserViewController || controller is FileServiceBrowserViewController {
+                buttons.append(toggle)
+            }
         }
         item.leftItemsSupplementBackButton = false
         let animated = animateToggleTransfer && !UIAccessibility.isReduceMotionEnabled
@@ -140,13 +141,22 @@ final class RootSplitViewController: UISplitViewController {
         return !local.rootAliases.contains(directory)
     }
 
-    private func navigateBack(to requested: UIViewController? = nil) {
-        guard let source = content.visibleTop, !source.isEditing, !source.navigationItem.hidesBackButton,
+    private func parentFolder(for page: UIViewController) -> (() -> UIViewController)? {
+        if let local = page as? FileBrowserViewController, hasParent(local.directory) {
+            return { FileBrowserViewController(directory: (local.directory as NSString).deletingLastPathComponent) }
+        }
+        if let remote = page as? FileServiceBrowserViewController, let path = remote.path.parent {
+            return { FileServiceBrowserViewController(backend: remote.backend, path: path) }
+        }
+        return nil
+    }
+
+    private func navigateBack(from source: UIViewController, to requested: UIViewController? = nil) {
+        guard source === content.visibleTop, !source.isEditing, !source.navigationItem.hidesBackButton,
               let navigation = source.navigationController, navigation.transitionCoordinator == nil else { return }
         if navigation.viewControllers.count == 1 {
-            guard requested == nil, let browser = source as? FileBrowserViewController, hasParent(browser.directory) else { return }
-            let parent = FileBrowserViewController(directory: (browser.directory as NSString).deletingLastPathComponent)
-            navigation.setViewControllers([parent, source], animated: false)
+            guard requested == nil, let makeParent = parentFolder(for: source) else { return }
+            navigation.setViewControllers([makeParent(), source], animated: false)
             navigation.popViewController(animated: true)
             return
         }

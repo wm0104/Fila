@@ -144,6 +144,22 @@ public class LocalFileBackend: FileBackend {
         }
     }
 
+    public func renameFavorite(_ path: ServicePath, to name: String?) {
+        do { try setFavoriteName(name, for: path) }
+        catch { FilaLog.error("favourite name not saved: \(error)") }
+    }
+
+    public func setFavoriteOrder(_ paths: [ServicePath]) {
+        let current = favorites
+        guard paths.count == current.count, Set(paths) == Set(current) else {
+            FilaLog.error("favourite order ignored: \(paths.count) paths for \(current.count) favourites")
+            return
+        }
+        guard paths != current else { return }
+        do { try update { $0.files.favorites = paths } }
+        catch { FilaLog.error("favourite order not saved: \(error)") }
+    }
+
     public func setFavorite(_ path: ServicePath, included: Bool) throws {
         var list = favorites
         if included {
@@ -331,22 +347,22 @@ public class LocalFileBackend: FileBackend {
         if case let .daemon(installRoot) = backend, !installRoot.isEmpty { offer(.bootstrap, installRoot, .bootstrap) }
         offer(.mobile, "/var/mobile", .home)
         offer(.pictures, "/var/mobile/Media/DCIM", .pictures)
-        offer(.trash, trashDirectory(backend: backend), .trash, checked: false)
+        if let trash = trashDirectory(backend: backend) {
+            offer(.trash, trash, .trash, checked: false)
+        }
         return rows
     }
 
     public static func placeID(_ preset: LocalPreset) -> String { "\(preset)" }
     public static let bootstrapHomeID = placeID(.mobile) + ".bootstrap"
 
-    public func trashDirectory(backend: LocalBackend) -> String {
-        LocalFileBackend.trashDirectory(backend: backend, volume: environment.trashVolume)
+    public func trashDirectory(backend: LocalBackend, volumeMountPoint: String? = nil) -> String? {
+        LocalFileBackend.trashDirectory(backend: backend, volume: volumeMountPoint ?? environment.trashVolume)
     }
 
-    public static func trashDirectory(backend: LocalBackend, volume: String) -> String {
-        if case let .daemon(installRoot) = backend, !installRoot.isEmpty {
-            return FilaTrash.directory(under: installRoot)
-        }
-        return FilaTrash.directory(under: volume)
+    public static func trashDirectory(backend: LocalBackend, volume: String) -> String? {
+        guard case let .daemon(installRoot) = backend else { return nil }
+        return FilaTrash.directory(under: installRoot.isEmpty ? volume : installRoot)
     }
 
     private func location(_ path: ServicePath) -> BackendLocation {

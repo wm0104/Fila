@@ -123,7 +123,12 @@ public final class LocalFileService: LocalFileAccess, @unchecked Sendable {
     }
 
     public func startJob(_ job: JobRequest) async throws -> UInt64 {
-        try await run("startJob \(job.kind)") {
+        // No in-process trash, even when a caller bypasses the browser's menu.
+        // Refuse rather than silently turning a recoverable delete permanent.
+        guard !job.useTrash, job.kind != .restore else {
+            throw FilaFailure(errno: ENOTSUP, path: job.sources.first)
+        }
+        return try await run("startJob \(job.kind)") {
             let identifier = self.nextJobIdentifier
             self.nextJobIdentifier &+= 1
             let work: any RunningJob = job.kind.isArchive

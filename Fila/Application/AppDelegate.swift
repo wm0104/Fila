@@ -21,7 +21,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         TaskNotifications.shared.configure()
         let info = Bundle.main.infoDictionary
         FilaLog.info(
-            "Fila \(info?["CFBundleShortVersionString"] as? String ?? "?")"
+            "Fila \(info?["FilaVersion"] as? String ?? info?["CFBundleShortVersionString"] as? String ?? "?")"
                 + " (\(info?["CFBundleVersion"] as? String ?? "?"))"
                 + " on \(ProcessInfo.processInfo.operatingSystemVersionString)",
         )

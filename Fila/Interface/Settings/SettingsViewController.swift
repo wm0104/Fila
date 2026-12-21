@@ -29,6 +29,12 @@ final class SettingsViewController: UIViewController {
     @available(*, unavailable)
     required init?(coder _: NSCoder) { fatalError("init(coder:) is not used") }
 
+    static func details() -> SettingsViewController {
+        SettingsViewController(page: .about)
+    }
+
+    static var appVersion: String { version(of: .main) }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         title = page == .main ? String(localized: "Settings") : String(localized: "Details")
@@ -48,8 +54,27 @@ final class SettingsViewController: UIViewController {
         let cell = UICollectionView.CellRegistration<UICollectionViewListCell, Row> { [weak self] cell, _, row in
             self?.configure(cell, for: row)
         }
+        let generalCell = UICollectionView.CellRegistration<UICollectionViewListCell, Row> { [weak self] cell, _, _ in
+            guard let self else { return }
+            var content = UIListContentConfiguration.cell()
+            content.text = String(localized: "General")
+            cell.contentConfiguration = content
+            let button: UIButton
+            if let existing = cell.contentView.subviews.compactMap({ $0 as? UIButton }).first {
+                button = existing
+            } else {
+                button = UIButton(type: .system)
+                cell.contentView.addSubview(button)
+                button.snp.makeConstraints { make in make.edges.equalToSuperview() }
+            }
+            button.accessibilityLabel = content.text
+            button.showsMenuAsPrimaryAction = true
+            button.menu = GeneralSettingsMenu.menu(from: self)
+            cell.isAccessibilityElement = false
+            cell.contentView.subviews.compactMap { $0 as? UIListContentView }.forEach { $0.isAccessibilityElement = false }
+        }
         dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { collection, indexPath, row in
-            collection.dequeueConfiguredReusableCell(using: cell, for: indexPath, item: row)
+            collection.dequeueConfiguredReusableCell(using: row == .general ? generalCell : cell, for: indexPath, item: row)
         }
         dataSource.installGroupedHeadersAndFooters(
             header: { section, view in
@@ -103,7 +128,7 @@ final class SettingsViewController: UIViewController {
 
     private func configure(_ cell: UICollectionViewListCell, for row: Row) {
         switch row {
-        case .general: configureDisclosure(cell, title: String(localized: "General"))
+        case .general: break // Configured by its native menu-button cell registration.
         case .sharing: configureDisclosure(cell, title: String(localized: "File Sharing"))
         case .tasks: configureDisclosure(cell, title: String(localized: "Tasks"))
         case .servers: configureDisclosure(cell, title: String(localized: "Servers"))
@@ -161,19 +186,20 @@ final class SettingsViewController: UIViewController {
 
     private static func version(of bundle: Bundle?) -> String {
         guard let info = bundle?.infoDictionary else { return "—" }
-        return "\(info["CFBundleShortVersionString"] as? String ?? "—") (\(info["CFBundleVersion"] as? String ?? "—"))"
+        let short = info["FilaVersion"] as? String ?? info["CFBundleShortVersionString"] as? String ?? "—"
+        return "\(short) (\(info["CFBundleVersion"] as? String ?? "—"))"
     }
 }
 
 extension SettingsViewController: UICollectionViewDelegate {
     func collectionView(_: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
-        [.general, .sharing, .servers, .about, .license, .log, .tasks].contains(dataSource.itemIdentifier(for: indexPath))
+        [.sharing, .servers, .about, .license, .log, .tasks].contains(dataSource.itemIdentifier(for: indexPath))
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: true)
         switch dataSource.itemIdentifier(for: indexPath) {
-        case .general: navigationController?.pushViewController(GeneralSettingsViewController(), animated: true)
+        case .general: break // Its native button opens the menu.
         case .sharing: navigationController?.pushViewController(FileSharingViewController(), animated: true)
         case .tasks: navigationController?.pushViewController(TransfersViewController(), animated: true)
         case .license: navigationController?.pushViewController(LicensesViewController(), animated: true)

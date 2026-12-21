@@ -39,9 +39,10 @@ final class FileActions {
 
     static var movesToTrash: Bool { AppPreferences.shared.usesTrash && backendHasTrash }
 
+    /// Only the daemon offers a trash. In-process TIPA and sandboxed access
+    /// use confirmed permanent deletion, regardless of the saved preference.
     static var backendHasTrash: Bool {
-        if case .local(reach: .container) = FileSession.shared.hello?.backend { return false }
-        return true
+        FileSession.shared.hello?.isPrivileged == true
     }
 
     static func isTrash(_ directory: String) -> Bool {
@@ -132,8 +133,10 @@ final class FileActions {
                 },
             ],
         )
-        let operations: [UIMenuElement] = [
-            copy,
+        let packing: [UIMenuElement] = node.isNavigable
+            ? [packDebElement(for: path, confirm: confirm)]
+            : []
+        let operations: [UIMenuElement] = [copy] + packing + [
             UIAction(title: String(localized: "Move"), image: UIImage(systemName: "scissors")) { _ in
                 confirm { FileClipboard.shared.take([path], cut: true) }
             },
@@ -437,6 +440,179 @@ final class FileActions {
         }
     }
 
+    func packDebElement(
+        for directory: String,
+        confirm: @escaping (@escaping () -> Void) -> Void,
+    ) -> UIMenuElement {
+        UIDeferredMenuElement.uncached { [self] completion in
+            Task { @MainActor in
+                guard let names = try? await DirectoryReader.entries(in: directory, session: session).map(\.name),
+                      (try? DebianPackageBuilder.layout(in: directory, names: names)) != nil
+                else {
+                    completion([])
+                    return
+                }
+                let architectures = DebianPackageBuilder.Architecture.allCases.map { architecture -> UIMenuElement in
+                    UIAction(title: architecture.title) { [self] _ in
+                        confirm { self.packDeb(directory, architecture: architecture) }
+                    }
+                }
+                let editing: [UIMenuElement] = [UIAction(
+                    title: String(localized: "Edit Plugin Information"),
+                    image: UIImage(systemName: "square.and.pencil"),
+                ) { [self] _ in
+                    confirm { self.editControl(directory) }
+                }]
+                completion([UIMenu(
+                    title: String(localized: "Pack Debian Package"),
+                    image: UIImage(systemName: "shippingbox"),
+                    children: [
+                        UIMenu(options: .displayInline, children: architectures),
+                        UIMenu(options: .displayInline, children: editing),
+                    ],
+                )])
+            }
+        }
+    }
+
+    func editControl(_ directory: String) {
+        Task {
+            do {
+                let names = try await DirectoryReader.entries(in: directory, session: session).map(\.name)
+                let layout = try DebianPackageBuilder.layout(in: directory, names: names)
+                let snapshot = try await DebianPackageBuilder.controlSnapshot(in: layout, session: session)
+                let declared = (try? await DebianPackageBuilder.declaredArchitecture(of: layout, session: session)) ?? nil
+                guard let presenter = activePresenter else { return }
+                ControlEditorViewController.present(
+                    from: presenter,
+                    text: snapshot.text,
+                    declared: declared?.rawValue ?? "—",
+                ) { [self] edited in
+                    Task {
+                        do {
+                            guard try await saveControl(edited, in: layout, expecting: snapshot.identity) else { return }
+                            Toast.show(String(localized: "Saved"))
+                            NotificationCenter.default.post(name: .filaJobFinished, object: [directory])
+                        } catch let failure as DebianPackageBuilder.Failure {
+                            activePresenter?.presentMessage(
+                                String(localized: "The Control File Was Not Saved"),
+                                message: failure.message,
+                            )
+                        } catch { report(error) }
+                    }
+                }
+            } catch let failure as DebianPackageBuilder.Failure {
+                activePresenter?.presentMessage(
+                    String(localized: "The Package Was Not Opened"),
+                    message: failure.message,
+                )
+            } catch { report(error) }
+        }
+    }
+
+    func packDeb(_ directory: String, architecture: DebianPackageBuilder.Architecture) {
+        presenter?.setEditing(false, animated: true)
+        Task {
+            do {
+                let names = try await DirectoryReader.entries(in: directory, session: session).map(\.name)
+                let layout = try DebianPackageBuilder.layout(in: directory, names: names)
+                let snapshot = try await DebianPackageBuilder.controlSnapshot(in: layout, session: session)
+                let information = try DebianPackageInformation(control: snapshot.text, architecture: architecture.rawValue)
+                guard let presenter = activePresenter else { return }
+                DebianPackageInformationViewController.present(from: presenter, information: information) { [self] edited in
+                    buildDeb(directory, layout: layout, architecture: architecture, control: edited, expecting: snapshot.identity)
+                }
+            } catch let failure as DebianPackageBuilder.Failure {
+                activePresenter?.presentMessage(String(localized: "The Package Was Not Built"), message: failure.message)
+            } catch { report(error) }
+        }
+    }
+
+    private func saveControl(_ text: String, in layout: DebianPackageBuilder.Layout, expecting identity: FileIdentity) async throws -> Bool {
+        guard let presenter = activePresenter else { return false }
+        let outcome = try await AtomicSaveOperation.run(path: layout.control, expecting: identity) { path in
+            let details = try await self.session.perform { try await $0.details(of: path) }
+            return .init(path: details.path, identity: FileIdentity(details.node))
+        } confirm: {
+            await AtomicSave.confirmReplacement(from: presenter)
+        } publish: { path in
+            var current = layout
+            current.control = path
+            return try await DebianPackageBuilder.saveControl(text, in: current, session: self.session)
+        }
+        if case .saved = outcome { return true }
+        return false
+    }
+
+    private func buildDeb(
+        _ directory: String,
+        layout: DebianPackageBuilder.Layout,
+        architecture: DebianPackageBuilder.Architecture,
+        control: String,
+        expecting identity: FileIdentity,
+    ) {
+        Task {
+            do {
+                let name = (directory as NSString).lastPathComponent
+                let stem = name.hasSuffix(".deb") ? String(name.dropLast(4)) : name
+                let parent = (directory as NSString).deletingLastPathComponent
+                let destination = try await freePath(base: stem, extension: "deb", in: parent)
+                let outcome = await DebianPackageBuildOperation.run(control: control, expecting: identity) { text, loaded in
+                    guard try await saveControl(text, in: layout, expecting: loaded) else { return false }
+                    NotificationCenter.default.post(name: .filaJobFinished, object: [directory])
+                    return true
+                } build: { text in
+                    guard let presenter = activePresenter else { return false }
+                    try await ProgressCard.run(
+                        title: String(localized: "Packing the Package"),
+                        message: name,
+                        cancellable: false,
+                        from: presenter,
+                    ) { update in
+                        let report: @Sendable (String) -> Void = { message in
+                            Task { @MainActor in update(message) }
+                        }
+                        try await DebianPackageBuilder.build(
+                            .init(
+                                layout: layout,
+                                architecture: architecture,
+                                version: "",
+                                destination: destination,
+                                controlText: text,
+                            ),
+                            session: self.session,
+                            progress: report,
+                        )
+                    }
+                    return true
+                }
+                switch outcome {
+                case .kept, .saved: return
+                case .packed:
+                    Toast.show(String(localized: "Packed “\((destination as NSString).lastPathComponent)”"))
+                    NotificationCenter.default.post(name: .filaJobFinished, object: [parent])
+                case let .failed(error, saved):
+                    if let failure = error as? DebianPackageBuilder.Failure {
+                        activePresenter?.presentMessage(
+                            String(localized: "The Package Was Not Built"),
+                            message: saved ? String(localized: "The plugin information was saved, but packing failed. \(failure.message)") : failure.message,
+                        )
+                    } else if saved {
+                        activePresenter?.presentMessage(
+                            String(localized: "The Package Was Not Built"),
+                            message: String(localized: "The plugin information was saved, but packing failed. \(FailureMessage.text(for: error))"),
+                        )
+                    } else { report(error) }
+                }
+            } catch let failure as DebianPackageBuilder.Failure {
+                activePresenter?.presentMessage(
+                    String(localized: "The Package Was Not Built"),
+                    message: failure.message,
+                )
+            } catch { report(error) }
+        }
+    }
+
     func compressAction(
         paths: @escaping () -> [String],
         confirm: @escaping (@escaping () -> Void) -> Void = { $0() },
@@ -480,10 +656,15 @@ final class FileActions {
         }
     }
 
+    private static var sharePreparations = 0
+    static var hasSharePreparation: Bool { sharePreparations > 0 }
+
     func share(_ paths: [String]) {
         guard let first = paths.first else { return }
         presenter?.setEditing(false, animated: true)
+        Self.sharePreparations += 1
         Task {
+            defer { Self.sharePreparations -= 1 }
             do {
                 let url = try await session.stage(first)
                 let directory = url.deletingLastPathComponent()

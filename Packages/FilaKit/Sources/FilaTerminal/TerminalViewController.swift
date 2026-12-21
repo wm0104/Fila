@@ -6,7 +6,6 @@
     import FilaProtocol
     import Foundation
     import GhosttyTerminal
-    import LocalAuthentication
     import SnapKit
     import Then
     import UIKit
@@ -30,7 +29,6 @@
         private let requestedUser: TerminalUser
         private var terminalIdentifier: TerminalIdentifier?
         private var hasStarted = false
-        private var authentication: LAContext?
         private var startedAt = Date()
         private var isFinished = false
 
@@ -90,7 +88,6 @@
         required init?(coder _: NSCoder) { fatalError("init(coder:) is not used") }
 
         deinit {
-            authentication?.invalidate()
             // Break pump -> pty -> session -> pump cycle before closing.
             let pty = pump.pty
             pump.pty = nil
@@ -138,47 +135,17 @@
         override public func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             guard !hasStarted, !isFinished else { return }
+            // An explicit Run, Open Terminal, or confirmed Install action constructs
+            // this screen. A file tap opens its viewer instead.
             hasStarted = true
             statusLabel.text = String(localized: "Starting…", bundle: .module)
             canEndSession = true
-            authenticateAndOpen()
+            open()
         }
 
         override public func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
             if isBeingDismissed || isMovingFromParent || parent?.isMovingFromParent == true { teardown() }
-        }
-
-        private func authenticateAndOpen() {
-            guard requestedUser == .root else { open(); return }
-            let context = LAContext()
-            var error: NSError?
-            guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-                if error?.domain == LAError.errorDomain, error?.code == LAError.passcodeNotSet.rawValue {
-                    open()
-                } else {
-                    authenticationFailed(error)
-                }
-                return
-            }
-            authentication = context
-            context.evaluatePolicy(
-                .deviceOwnerAuthentication,
-                localizedReason: String(localized: "Authenticate to run a terminal session as root.", bundle: .module),
-            ) { [weak self] success, error in
-                Task { @MainActor [weak self] in
-                    guard let self, !self.isFinished else { return }
-                    authentication = nil
-                    if success { open() } else { authenticationFailed(error) }
-                }
-            }
-        }
-
-        private func authenticationFailed(_ error: Error?) {
-            isFinished = true
-            canEndSession = false
-            statusLabel.text = error?.localizedDescription ?? String(localized: "Authentication failed.", bundle: .module)
-            onProcessExit?.run()
         }
 
         private func open() {
@@ -281,11 +248,6 @@
         private func teardown() {
             guard !isFinished else { return }
             isFinished = true
-            if let authentication {
-                authentication.invalidate()
-                self.authentication = nil
-                onProcessExit?.run()
-            }
             pump.pty?.close()
             pump.pty = nil
             releaseTerminal()

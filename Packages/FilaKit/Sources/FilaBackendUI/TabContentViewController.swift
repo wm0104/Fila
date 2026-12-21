@@ -19,6 +19,7 @@
         public var decorationSource: (any TabContentDecorationSource)? { didSet { reloadDecoration() } }
         public private(set) var crumbs: [PathBarView.Crumb] = []
         open var currentCrumbMenu: UIMenu? { nil }
+        open var currentCrumbTap: (() -> Void)? { nil }
         open var currentCrumbLongPressMenu: UIMenu? { nil }
 
         public var bar: TabContentBar? {
@@ -36,6 +37,7 @@
         private lazy var ownPathBar = PathBarView().then {
             $0.onSelect = { [weak self] crumb in self?.selectDecorationCrumb(crumb) }
             $0.currentMenu = currentCrumbMenu
+            $0.currentTap = currentCrumbTap
             $0.currentLongPressMenu = currentCrumbLongPressMenu
         }
 
@@ -100,9 +102,9 @@
 
         public var settingsMenuElement: UIMenuElement {
             UIMenu(options: .displayInline, children: [
-                UIAction(title: String(localized: "Settings", bundle: .module), image: UIImage(systemName: "gearshape")) { [weak self] _ in
-                    guard let self else { return }
-                    BackendScreens.shell?.presentSettings(from: self)
+                UIDeferredMenuElement.uncached { [weak self] done in
+                    guard let self, let shell = BackendScreens.shell else { return done([]) }
+                    done([shell.settingsMenu(from: self)])
                 },
             ])
         }

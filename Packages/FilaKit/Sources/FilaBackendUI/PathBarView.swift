@@ -13,9 +13,12 @@
             return touch.phase == .began || touch.phase == .moved || touch.phase == .stationary
         }
 
+        var onTouchDown: (() -> Void)?
+
         override func touchesBegan(_ touches: Set<UITouch>, with _: UIEvent) {
             touch = touches.first
             lifted = false
+            onTouchDown?()
         }
 
         override func touchesMoved(_: Set<UITouch>, with _: UIEvent) {}
@@ -26,6 +29,7 @@
     private final class CurrentCrumbButton: UIButton {
         var longPressMenu: UIMenu?
         weak var heldTouch: HeldTouch?
+        var onLongPressShown: (() -> Void)?
 
         override func contextMenuInteraction(
             _ interaction: UIContextMenuInteraction,
@@ -34,6 +38,7 @@
             guard heldTouch?.isHeld == true, let longPressMenu else {
                 return super.contextMenuInteraction(interaction, configurationForMenuAtLocation: location)
             }
+            onLongPressShown?()
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in longPressMenu }
         }
     }
@@ -52,8 +57,71 @@
         }
 
         public var onSelect: ((Crumb) -> Void)?
-        var currentMenu: UIMenu? { didSet { currentButton.menu = currentMenu } }
-        var currentLongPressMenu: UIMenu? { didSet { currentButton.longPressMenu = currentLongPressMenu } }
+        var currentMenu: UIMenu? { didSet { applyCurrentTarget() } }
+        public var currentTap: (() -> Void)? { didSet { applyCurrentTarget() } }
+        var currentLongPressMenu: UIMenu? {
+            didSet {
+                currentButton.longPressMenu = currentLongPressMenu
+                applyCurrentTarget()
+            }
+        }
+
+        public var currentTargetFrame: CGRect? {
+            currentButton.isHidden ? nil : currentButton.frame
+        }
+
+        public var currentContentFrame: CGRect? {
+            guard !currentButton.isHidden, var glyphs = glyphRect(for: currentTapRange) else { return nil }
+            if !marker.isHidden {
+                glyphs.size.height = max(0, min(glyphs.maxY, marker.frame.maxY) - glyphs.minY)
+            }
+            let visible = glyphs.intersection(bounds)
+            return visible.isNull || visible.isEmpty || visible.isInfinite ? nil : visible
+        }
+
+        private var currentTapGesture: UITapGestureRecognizer?
+        private var longPressInteraction: UIContextMenuInteraction?
+        private var longPressShown = false
+
+        private var hasCurrentTarget: Bool {
+            currentMenu != nil || currentTap != nil
+        }
+
+        private func applyCurrentTarget() {
+            if let currentTapGesture {
+                currentButton.removeGestureRecognizer(currentTapGesture)
+                self.currentTapGesture = nil
+            }
+            if currentTap == nil {
+                if let longPressInteraction {
+                    currentButton.removeInteraction(longPressInteraction)
+                    self.longPressInteraction = nil
+                }
+                currentButton.menu = currentMenu
+                currentButton.showsMenuAsPrimaryAction = currentMenu != nil
+                setNeedsLayout()
+                return
+            }
+            currentButton.menu = nil
+            currentButton.showsMenuAsPrimaryAction = false
+            if longPressInteraction == nil, currentButton.longPressMenu != nil {
+                let interaction = UIContextMenuInteraction(delegate: currentButton)
+                currentButton.addInteraction(interaction)
+                longPressInteraction = interaction
+            }
+            let gesture = UITapGestureRecognizer(target: self, action: #selector(currentTapped))
+            currentButton.addGestureRecognizer(gesture)
+            currentTapGesture = gesture
+            setNeedsLayout()
+        }
+
+        @objc private func currentTapped() {
+            guard !longPressShown else {
+                longPressShown = false
+                return
+            }
+            currentTap?()
+        }
 
         private let text = UITextView()
         private let currentButton = CurrentCrumbButton(type: .custom)
@@ -103,6 +171,8 @@
             }
             currentButton.addGestureRecognizer(held)
             currentButton.heldTouch = held
+            held.onTouchDown = { [weak self] in self?.longPressShown = false }
+            currentButton.onLongPressShown = { [weak self] in self?.longPressShown = true }
             addSubview(currentButton)
             text.snp.makeConstraints { make in
                 make.leading.equalTo(contentLayoutGuide).offset(FilaUI.Spacing.large)
@@ -160,7 +230,7 @@
             text.accessibilityLabel = crumbs.map(\.title).joined(separator: " › ")
             text.accessibilityCustomActions = actions
             currentButton.accessibilityLabel = crumbs.last?.title
-            currentButton.isHidden = currentMenu == nil || crumbs.isEmpty
+            currentButton.isHidden = !hasCurrentTarget || crumbs.isEmpty
             textWidth?.update(offset: ceil(text.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)).width))
             if shouldReveal { revealCurrentComponent() }
         }
@@ -212,7 +282,7 @@
                 marker.frame = CGRect(x: glyphs.minX, y: glyphs.maxY - Self.font.descender.magnitude - Self.markerHeight, width: glyphs.width, height: Self.markerHeight)
             }
             marker.isHidden = marker.frame.isEmpty || marker.frame.isInfinite
-            if currentMenu != nil, let glyphs = glyphRect(for: currentTapRange) {
+            if hasCurrentTarget, let glyphs = glyphRect(for: currentTapRange) {
                 currentButton.frame = CGRect(x: glyphs.minX, y: 0, width: glyphs.width + FilaUI.Spacing.large, height: bounds.height)
                 currentButton.isHidden = glyphs.isEmpty || glyphs.isInfinite
             } else {

@@ -233,7 +233,7 @@ struct LocalFileBackendPreferencesTests {
     }
 
     @Test
-    func `Places follow the handshake: bootstrap only under a relocated daemon, trash always, presets ordered and hidden`() throws {
+    func `Places follow the handshake: trash only with a daemon, presets ordered and hidden`() throws {
         let scratch = LocalScratch()
         scratch.directory("var/mobile/Media/DCIM"); scratch.directory("jb")
         let inbox = scratch.directory("inbox")
@@ -242,12 +242,13 @@ struct LocalFileBackendPreferencesTests {
             storage: MemoryStorage(), environment: .init(inboxDirectory: inbox, trashVolume: scratch.root), defaultFavorites: [],
         )
         var rows = backend.availablePlaces(backend: .local(reach: .user))
-        #expect(rows[.root]?.kind == .root && rows[.bootstrap] == nil && rows[.inbox]?.path?.description == "inbox" && rows[.mobile] == nil && rows[.trash]?.kind == .trash)
-        #expect(backend.trashDirectory(backend: .local(reach: .user)).hasPrefix(scratch.root))
+        #expect(rows[.root]?.kind == .root && rows[.bootstrap] == nil && rows[.inbox]?.path?.description == "inbox" && rows[.mobile] == nil && rows[.trash] == nil)
+        #expect(backend.trashDirectory(backend: .local(reach: .user)) == nil)
 
         let jb = scratch.path("jb")
         rows = backend.availablePlaces(backend: .daemon(installRoot: jb))
-        #expect(rows[.bootstrap]?.path?.description == "jb" && backend.trashDirectory(backend: .daemon(installRoot: jb)).hasPrefix(jb))
+        #expect(rows[.bootstrap]?.path?.description == "jb" && rows[.trash]?.path?.description == "jb/.fila-trash")
+        #expect(backend.trashDirectory(backend: .daemon(installRoot: jb)) == scratch.path("jb/.fila-trash"))
         #expect(backend.bootstrapHome(backend: .daemon(installRoot: jb)) == nil)
         scratch.directory("jb/var/mobile")
         let bootstrapHome = backend.bootstrapHome(backend: .daemon(installRoot: jb))
@@ -256,11 +257,15 @@ struct LocalFileBackendPreferencesTests {
 
         rows = backend.availablePlaces(backend: .local(reach: .container))
         #expect(Set(rows.keys) == [.root, .inbox] && rows[.root]?.kind == .home)
+        #expect(backend.trashDirectory(backend: .local(reach: .container)) == nil)
 
-        backend.handshakeLanded(LocalHello(protocolVersion: 1, backend: .local(reach: .user)))
+        backend.handshakeLanded(LocalHello(protocolVersion: 1, backend: .daemon(installRoot: "")))
         try backend.setPresetOrder([.trash, .inbox, .root])
         try backend.setPreset(.inbox, enabled: false)
         #expect(backend.sidebar().places.map(\.id) == [LocalFileBackend.placeID(.trash), LocalFileBackend.placeID(.root)])
+        backend.handshakeLanded(LocalHello(protocolVersion: 1, backend: .local(reach: .user)))
+        #expect(!backend.offersPreset(.trash))
+        #expect(backend.sidebar().places.map(\.id) == [LocalFileBackend.placeID(.root)])
     }
 
     @Test

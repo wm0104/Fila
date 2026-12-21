@@ -34,13 +34,14 @@ final class FileBrowserViewController: BackendListViewController<FileNode>, TabC
     private var gridCell: UICollectionView.CellRegistration<BrowserGridCell, FileNode>!
 
     private lazy var clipboardItem = makeClipboardItem { [weak self] in self?.paste(mode: $0) }
-    private lazy var favoritesMenu = makeCurrentCrumbMenu()
     private lazy var placesMenu = makeCurrentCrumbPlacesMenu()
     private lazy var moreButton = UIBarButtonItem.icon(systemName: "ellipsis", title: String(localized: "More"), menu: makeMoreMenu())
 
     override var maximumItemCount: Int { DirectoryReader.maximumEntryCount }
     override var traceName: String { directory }
-    override var currentCrumbMenu: UIMenu? { favoritesMenu }
+    override var currentCrumbTap: (() -> Void)? {
+        { [weak self] in self?.presentFavoritesPanel() }
+    }
     override var currentCrumbLongPressMenu: UIMenu? { placesMenu }
 
     private var folderTitle: String {
@@ -196,8 +197,51 @@ final class FileBrowserViewController: BackendListViewController<FileNode>, TabC
     }
 
     private var barItems: [UIBarButtonItem] {
+        if isTrash {
+            return [moreItem(), emptyTrashItem()]
+        }
         let showsClipboard = !isEditing && !isTrash && !FileClipboard.shared.isEmpty
         return [moreItem()] + (showsClipboard ? [clipboardItem] : [])
+    }
+
+    private lazy var emptyTrashButton = UIBarButtonItem(
+        image: UIImage(systemName: "trash"),
+        primaryAction: UIAction { [weak self] _ in self?.emptyTrash() },
+    ).then {
+        $0.accessibilityLabel = String(localized: "Empty Trash")
+        $0.title = String(localized: "Empty Trash")
+        if #available(iOS 26.0, *) {
+            $0.sharesBackground = false
+            $0.identifier = "emptyTrash"
+        }
+    }
+
+    private func emptyTrashItem() -> UIBarButtonItem {
+        emptyTrashButton.isEnabled = !items.isEmpty && !isLoading
+        emptyTrashButton.tintColor = emptyTrashButton.isEnabled ? .systemRed : .tertiaryLabel
+        return emptyTrashButton
+    }
+
+    private func presentFavoritesPanel() {
+        let bar = pathBar
+        let anchor = bar.currentTargetFrame.map { bar.convert($0, to: nil) }
+        let origin = bar.currentTargetFrame.flatMap { frame -> CGRect? in
+            let visible = frame.intersection(bar.bounds)
+            return visible.isNull || visible.isEmpty ? nil : bar.convert(visible, to: nil)
+        }
+        let panel = PathFavoritesPanelViewController(
+            directory: directory,
+            sourceRect: anchor,
+            originRect: origin,
+            dismissalRect: { [weak bar] in
+                guard let bar else { return nil }
+                bar.layoutIfNeeded()
+                return bar.currentContentFrame.map { bar.convert($0, to: nil) }
+            },
+            goToPath: { [weak self] in self?.promptGoToPath() },
+            open: { [weak self] path in self?.open(directory: path) },
+        )
+        present(panel, animated: true)
     }
 
     override func search() { presentSearch() }
@@ -352,6 +396,9 @@ final class FileBrowserViewController: BackendListViewController<FileNode>, TabC
     // MARK: - Loading & Snapshot
 
     override func load() -> AsyncThrowingStream<[FileNode], Error> {
+        if isTrash {
+            _ = emptyTrashItem()
+        }
         listingGeneration += 1
         return DirectoryReader.stream(in: directory, session: session)
     }
@@ -431,7 +478,7 @@ final class FileBrowserViewController: BackendListViewController<FileNode>, TabC
         revealPendingSelectionIfArrived()
         restoreScrollOffsetIfArrived()
         updateFooter()
-        if isEditing { updateChrome() }
+        if isEditing || isTrash { updateChrome() }
     }
 
     override func arrange(_ nodes: [FileNode]) -> [FileNode] { arrangement.arrange(nodes) }

@@ -267,8 +267,8 @@ struct FileTransferTests {
         #expect(try path == ServicePath("tree") && names(destination, "elsewhere").isEmpty)
     }
 
-    @Test
-    func `A source that grew before it was read is copied whole, and a move keeps it`() async throws {
+    @Test(arguments: [false, true])
+    func `A source that grew before it was read is copied whole, and a move keeps it`(requiresExactLength: Bool) async throws {
         source.file("log.txt", contents: "line one\n")
         let hooked = HookedService(inner: adapter(source)), appended = source.path("log.txt")
         hooked.afterOpen = { path in
@@ -278,10 +278,12 @@ struct FileTransferTests {
             handle?.write(Data("line two\n".utf8))
             try? handle?.close()
         }
-        #expect(try await run(request(["log.txt"], mode: .copy, source: hooked)).succeeded)
+        let target = HookedService(inner: adapter(destination))
+        target.requiresExactLength = requiresExactLength
+        #expect(try await run(request(["log.txt"], mode: .copy, source: hooked, destination: target)).succeeded)
         #expect(contents(destination, "log.txt") == Data("line one\nline two\n".utf8))
 
-        let shortfall = try #require(try await run(request(["log.txt"], mode: .move, policy: .replace, source: hooked)).failure as? TransferShortfall)
+        let shortfall = try #require(try await run(request(["log.txt"], mode: .move, policy: .replace, source: hooked, destination: target)).failure as? TransferShortfall)
         #expect(try shortfall.retained == [ServicePath("log.txt")])
         #expect(contents(source, "log.txt") == Data("line one\nline two\nline two\n".utf8))
     }
@@ -319,6 +321,7 @@ private final class HookedService: ForwardingWritableFileService, DescriptorFile
     var afterOpen: (@Sendable (ServicePath) -> Void)?
     var beforeRemoval: (@Sendable (ServicePath) -> Void)?
     var refuseRemovals = false
+    var requiresExactLength = false
     struct Refused: Error {}
     init(inner: LocalFileServiceAdapter) { self.inner = inner }
 
@@ -326,6 +329,14 @@ private final class HookedService: ForwardingWritableFileService, DescriptorFile
         let descriptor = try await inner.openForReading(path)
         afterOpen?(path)
         return descriptor
+    }
+
+    func writeFile(from descriptor: Int32, size: Int64, to destination: ServicePath, policy: PublishPolicy, progress: @escaping @Sendable (TransferProgress) -> Void) async throws {
+        if requiresExactLength {
+            var status = stat()
+            guard fstat(descriptor, &status) == 0, status.st_size == size else { throw Refused() }
+        }
+        try await inner.writeFile(from: descriptor, size: size, to: destination, policy: policy, progress: progress)
     }
 
     func removeFile(_ path: ServicePath) async throws {

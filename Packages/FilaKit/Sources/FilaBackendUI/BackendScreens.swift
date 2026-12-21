@@ -38,6 +38,7 @@
         var favoritesMenu: UIMenu { get }
         var placesMenu: UIMenu { get }
         func presentSettings(from presenter: UIViewController)
+        func settingsMenu(from presenter: UIViewController) -> UIMenu
         var clipboard: BackendClipboardSummary? { get }
         func takeToClipboard(_ items: [FileLocation], cut: Bool)
         func paste(into destination: FileLocation, mode: TransferMode, from presenter: UIViewController)

@@ -9,6 +9,13 @@ import Then
 import UIKit
 
 enum ViewerRegistry {
+    /// HTML web preview is enabled only in non-privileged builds (.tipa / .ipa).
+    /// Privileged daemon (.deb) builds open HTML directly in the text editor.
+    @MainActor
+    static var supportsHTMLPreview: Bool {
+        FileSession.shared.hello?.isPrivileged != true
+    }
+
     @MainActor
     static func makeViewer(
         for details: FileDetails,
@@ -22,6 +29,7 @@ enum ViewerRegistry {
         return viewer
     }
 
+    @MainActor
     static func viewer(
         for format: FileFormat,
         details: FileDetails,
@@ -43,6 +51,12 @@ enum ViewerRegistry {
         case .video: MediaPlayerViewController(details: details, file: file, isAudio: false)
         case .pdf: PDFViewerViewController(details: details, file: file)
         case .document: DocumentViewerViewController(details: details, file: file)
+        case .html:
+            if supportsHTMLPreview {
+                DocumentViewerViewController(details: details, file: file, policy: .offlineHTML)
+            } else {
+                TextViewerViewController(details: details, file: file, link: link)
+            }
         case .text: TextViewerViewController(details: details, file: file, link: link)
         case .sqlite, .binary: HexViewerViewController(details: details, file: file)
         }
@@ -93,8 +107,11 @@ final class ViewerContainerViewController: TabContentViewController {
             let file = try await DescriptorFile.open(details.path, link: link)
             let head = try file.read(at: 0, count: FileFormat.detectionByteCount)
             var format = FileFormat.detect(head: head, name: fileName)
+            if format == .html, !ViewerRegistry.supportsHTMLPreview {
+                format = .text
+            }
             // Empty or oversized documents fall back to content-based detection (e.g. RTF -> text, huge docx -> archive).
-            if format == .document, file.byteCount == 0
+            if format == .document || format == .html, file.byteCount == 0
                 || (try? PreviewLimits.validate(byteCount: file.byteCount, format: format)) == nil
             {
                 format = FileFormat.detect(head: head, name: "")
@@ -109,12 +126,13 @@ final class ViewerContainerViewController: TabContentViewController {
     }
 
     private func present(format: FileFormat, file: DescriptorFile) throws {
-        try PreviewLimits.validate(byteCount: file.byteCount, format: format)
-        detectedFormat = format
+        let resolvedFormat: FileFormat = (format == .html && !ViewerRegistry.supportsHTMLPreview) ? .text : format
+        try PreviewLimits.validate(byteCount: file.byteCount, format: resolvedFormat)
+        detectedFormat = resolvedFormat
         // Clear before embedding because the child sets these during viewDidLoad.
         childMenuElements = []
         confirmReplacement = nil
-        embed(ViewerRegistry.viewer(for: format, details: details, file: file, link: link, gallery: gallery))
+        embed(ViewerRegistry.viewer(for: resolvedFormat, details: details, file: file, link: link, gallery: gallery))
         refreshBarItems()
         menuItem.isEnabled = true
     }
@@ -167,7 +185,11 @@ final class ViewerContainerViewController: TabContentViewController {
         isModalInPresentation = child?.isModalInPresentation ?? false
         navigationController?.isModalInPresentation = isModalInPresentation
 
-        var choices: [FileFormat] = [.text, .binary, .propertyList, .machO, .archive, .image]
+        var choices: [FileFormat] = [.text]
+        if ViewerRegistry.supportsHTMLPreview, FileFormat.detect(name: fileName) == .html {
+            choices.append(.html)
+        }
+        choices += [.binary, .propertyList, .machO, .archive, .image]
         if FileFormat.documentMIMEType(name: fileName) != nil { choices.append(.document) }
         let openAs = UIMenu(
             title: String(localized: "Open As"),
@@ -232,8 +254,22 @@ final class ViewerContainerViewController: TabContentViewController {
         )
     }
 
+    func setHTMLPolicy(_ policy: DocumentPreviewPolicy, file: DescriptorFile, from viewer: DocumentViewerViewController) {
+        guard ViewerRegistry.supportsHTMLPreview, child === viewer, detectedFormat == .html, menuItem.isEnabled else { return }
+        embed(DocumentViewerViewController(details: details, file: file, policy: policy))
+        refreshBarItems()
+    }
+
+    func showStaticHTML(file: DescriptorFile, from viewer: DocumentViewerViewController) {
+        guard ViewerRegistry.supportsHTMLPreview, child === viewer, detectedFormat == .html, menuItem.isEnabled else { return }
+        childMenuElements = []
+        embed(HTMLReaderViewController(file: file))
+        detectedFormat = nil
+        refreshBarItems()
+    }
+
     func documentViewerFailed(from viewer: UIViewController) {
-        guard child === viewer, detectedFormat == .document, menuItem.isEnabled else { return }
+        guard child === viewer, detectedFormat == .document || detectedFormat == .html, menuItem.isEnabled else { return }
         FilaLog.info("open \(details.path): WebKit could not display the document")
         detectedFormat = nil
         present(failurePage: ViewerFailureViewController(
@@ -292,6 +328,7 @@ final class ViewerContainerViewController: TabContentViewController {
         case .video: String(localized: "Video")
         case .pdf: String(localized: "PDF")
         case .document: String(localized: "Document")
+        case .html: "HTML"
         case .sqlite: String(localized: "Database")
         case .text: String(localized: "Text")
         case .binary: String(localized: "Hex")
@@ -377,7 +414,7 @@ extension UIViewController {
                 context.dispose { onDiscard() }
             }
         }
-        present(alert, animated: true)
+        TopPresenter.whenReady(from: navigationController ?? self) { $0.present(alert, animated: true) }
     }
 
     func copyContextMenu(_ value: String) -> UIContextMenuConfiguration {

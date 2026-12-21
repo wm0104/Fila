@@ -6,4 +6,5 @@
 // rejects that, keep it that way.
 
 MARKETING_VERSION = 0.8.11
+FILA_VERSION_SUFFIX = 
 CURRENT_PROJECT_VERSION = 274

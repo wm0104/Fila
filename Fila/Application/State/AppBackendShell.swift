@@ -129,6 +129,10 @@ final class AppBackendShell: BackendShell {
         }
     }
 
+    func settingsMenu(from presenter: UIViewController) -> UIMenu {
+        SettingsMenu.menu(from: presenter)
+    }
+
     private static func shows(_ screen: UIViewController.Type, _ top: UIViewController) -> Bool {
         (top as? UINavigationController)?.viewControllers.first.map { type(of: $0) == screen } == true
     }

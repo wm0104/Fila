@@ -3,6 +3,7 @@ import FilaBackendKit
 import FilaBackendUI
 import FilaClient
 import FilaProtocol
+import FilaRemote
 import UIKit
 
 extension FileBrowserViewController {
@@ -73,6 +74,11 @@ extension FileBrowserViewController {
         return UIMenu(title: title, children: FilaMenu.groups(editing, [delete]))
     }
 
+    func emptyTrash() {
+        guard isTrash, !items.isEmpty, !isLoading else { return }
+        delete(items.map(path(of:)), permanently: true)
+    }
+
     func emptyTrashAction() -> UIAction {
         let disabled = isTrash ? (items.isEmpty || isLoading) : !session.trashHasItems
         return UIAction(
@@ -107,12 +113,15 @@ extension FileBrowserViewController {
                 shell?.openInNewTab(directory)
             },
         ]
-        let display: [UIMenuElement] = [
+        var display: [UIMenuElement] = [
             layoutToggleAction(),
             compactLayoutToggleAction(),
             hiddenFilesToggleAction(),
             UIMenu(title: String(localized: "Sort By"), image: UIImage(systemName: "arrow.up.arrow.down"), children: sortMenuElements()),
         ]
+        if (try? DebianPackageBuilder.layout(in: directory, names: items.map(\.name))) != nil {
+            display.append(fileActions.packDebElement(for: directory, confirm: { $0() }))
+        }
         let narrow = traitCollection.horizontalSizeClass == .compact
         let isSandboxed = session.hello?.backend == .local(reach: .container)
         var tools: [UIMenuElement] = []
@@ -128,8 +137,9 @@ extension FileBrowserViewController {
                 image: UIImage(systemName: "tray.and.arrow.down.fill"),
             ) { _ in TransfersViewController.presentAsSheet() })
         }
+        tools.append(ConfigurationBackupController.action(directory: directory, from: self))
         tools.append(settingsMenuElement)
-        let destructive: [UIMenuElement] = (isTrash || FileActions.backendHasTrash) ? [emptyTrashAction()] : []
+        let destructive: [UIMenuElement] = (!isTrash && FileActions.backendHasTrash) ? [emptyTrashAction()] : []
         return FilaMenu.groups(creation, actions, display, tools, destructive)
     }
 
@@ -193,20 +203,6 @@ extension FileBrowserViewController {
             session.toggleFavorite(directory)
             if keepsMenuOpen { refreshMoreMenu() }
         }
-    }
-
-    func makeCurrentCrumbMenu() -> UIMenu {
-        var top: [UIMenuElement] = []
-        if session.hello?.backend != .local(reach: .container) {
-            top.append(UIAction(title: String(localized: "Go to Path…")) { [weak self] _ in self?.promptGoToPath() })
-        }
-        top.append(UIDeferredMenuElement.uncached { [weak self] in $0(self.map { [$0.favoriteToggleAction()] } ?? []) })
-        return UIMenu(children: [
-            UIMenu(options: .displayInline, children: top),
-            UIMenu(options: .displayInline, children: [
-                FilaMenu.favoriteItems { [weak self] in self?.open(directory: $0) },
-            ]),
-        ])
     }
 
     func makeCurrentCrumbPlacesMenu() -> UIMenu {
@@ -342,13 +338,14 @@ extension FileBrowserViewController {
             title: String.LocalizationValue("Download from URL"),
             message: String.LocalizationValue("Enter an http or https URL. The file is saved in this folder."),
             placeholder: String.LocalizationValue("URL"),
-            initial: "https://",
+            initial: "",
             confirm: String.LocalizationValue("Download"),
         ) { [weak self] text in
-            guard let self,
-                  let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
-                  let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-                  url.host?.isEmpty == false else { return }
+            guard let self else { return }
+            guard let url = DownloadURL.parse(text) else {
+                presentMessage(String(localized: "Operation Failed"), message: FailureMessage.text(for: URLError(.badURL)))
+                return
+            }
             let center = session.operations
             center.download(url, into: directory)
         }

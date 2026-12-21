@@ -192,6 +192,7 @@ final class IconRowCell: UICollectionViewListCell {
         tintColor: UIColor = .secondaryLabel,
         highlight: String? = nil,
         showsDisclosure: Bool = true,
+        allowsMultiselect: Bool = false,
         density: Density = .regular
     ) {
         applyDensity(density)
@@ -216,8 +217,9 @@ final class IconRowCell: UICollectionViewListCell {
         for badge in [linkBadge, appBadge, favoriteBadge, readOnlyBadge] { badge.isHidden = true }
         thumbnailTask?.cancel()
         iconToken = UUID()
-        accessories = showsDisclosure ? [.disclosureIndicator()] : []
-        hasLeadingWhenEditing = false
+        accessories = (allowsMultiselect ? [.multiselect(displayed: .whenEditing)] : [])
+            + (showsDisclosure ? [.disclosureIndicator(displayed: allowsMultiselect ? .whenNotEditing : .always)] : [])
+        hasLeadingWhenEditing = allowsMultiselect
         hasTrailingWhenNotEditing = showsDisclosure
         setNeedsUpdateConfiguration()
         accessibilityCustomActions = nil

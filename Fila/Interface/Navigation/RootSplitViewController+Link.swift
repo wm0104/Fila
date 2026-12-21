@@ -1,5 +1,6 @@
 import FilaBackendKit
 import FilaBackendUI
+import FilaClient
 import FilaFileOps
 import FilaLog
 import FilaProtocol
@@ -19,8 +20,18 @@ private final class SecurityScopeHold {
 
 extension RootSplitViewController {
     func follow(_ contexts: Set<UIOpenURLContext>) {
+        guard !ConfigurationBackupController.isExiting else { return }
         let files = contexts.map(\.url).filter(\.isFileURL)
-        if !files.isEmpty { enqueueImportFiles(files) }
+        if files.count == 1, let file = files.first,
+           file.pathExtension.lowercased() == ConfigurationBackup.fileExtension
+        {
+            Task { @MainActor in
+                await FileSession.shared.ready()
+                ConfigurationBackupController.restore(path: file.path, from: self)
+            }
+        } else if !files.isEmpty {
+            enqueueImportFiles(files)
+        }
         for context in contexts where !context.url.isFileURL { follow(context.url) }
     }
 
@@ -43,6 +54,7 @@ extension RootSplitViewController {
     }
 
     func follow(_ link: FilaLink) {
+        guard !ConfigurationBackupController.isExiting else { return }
         switch link {
         case .activate: return
         case let .locate(path):

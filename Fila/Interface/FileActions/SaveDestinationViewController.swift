@@ -12,13 +12,22 @@ final class SaveDestinationViewController: UIViewController {
         let message: String?
         let picksFiles: Bool
         let fileTypes: Set<String>?
+        let filePickerTitle: String?
         let confirm: (URL) -> Void
 
-        init(fileName: String?, message: String?, picksFiles: Bool, fileTypes: Set<String>?, confirm: @escaping (URL) -> Void) {
+        init(
+            fileName: String?,
+            message: String?,
+            picksFiles: Bool,
+            fileTypes: Set<String>?,
+            filePickerTitle: String? = nil,
+            confirm: @escaping (URL) -> Void,
+        ) {
             name = fileName
             self.message = message
             self.picksFiles = picksFiles
             self.fileTypes = fileTypes
+            self.filePickerTitle = filePickerTitle
             self.confirm = confirm
         }
     }
@@ -60,6 +69,7 @@ final class SaveDestinationViewController: UIViewController {
         message: String? = nil,
         picksFiles: Bool = false,
         fileTypes: Set<String>? = nil,
+        filePickerTitle: String? = nil,
         link: any LocalFileAccess,
         confirm: @escaping (URL) -> Void,
     ) {
@@ -71,6 +81,7 @@ final class SaveDestinationViewController: UIViewController {
                 message: message,
                 picksFiles: picksFiles || fileTypes != nil,
                 fileTypes: fileTypes,
+                filePickerTitle: filePickerTitle,
                 confirm: confirm,
             ),
             isRoot: true,
@@ -82,8 +93,8 @@ final class SaveDestinationViewController: UIViewController {
         self.link = link
         self.selection = selection
         super.init(nibName: nil, bundle: nil)
-        title = selection.fileTypes != nil ? String(localized: "Choose Audio File")
-            : selection.picksFiles ? String(localized: "Choose Link Target") : String(localized: "Save To")
+        title = selection.filePickerTitle ?? (selection.fileTypes != nil ? String(localized: "Choose Audio File")
+            : selection.picksFiles ? String(localized: "Choose Link Target") : String(localized: "Save To"))
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.backButtonDisplayMode = .minimal
         navigationItem.leftBarButtonItem = isRoot ? cancelItem : nil
@@ -98,6 +109,7 @@ final class SaveDestinationViewController: UIViewController {
         super.viewDidLoad()
         NotificationCenter.default.addObserver(self, selector: #selector(filesChanged), name: .filaJobFinished, object: nil)
         view.backgroundColor = .systemBackground
+        pathBar.currentTap = { [weak self] in self?.presentFavoritesPanel() }
         pathBar.setCrumbs(PathBarView.localCrumbs(for: directory.path))
         pathBar.onSelect = { [weak self] in self?.showAncestor(URL(fileURLWithPath: $0.target, isDirectory: true)) }
 
@@ -111,7 +123,7 @@ final class SaveDestinationViewController: UIViewController {
             $0.contentInsetAdjustmentBehavior = .never
         }
 
-        let stack = UIStackView(arrangedSubviews: [pathBar, list]).then { $0.axis = .vertical }
+        let stack = UIStackView(arrangedSubviews: [list]).then { $0.axis = .vertical }
         view.addSubview(stack)
         if selection.name != nil || selection.message != nil {
             let form = UIStackView().then {
@@ -160,10 +172,14 @@ final class SaveDestinationViewController: UIViewController {
                 $0.leading.trailing.bottom.equalToSuperview()
             }
         }
-        pathBar.snp.makeConstraints { $0.height.equalTo(FilaUI.minimumTapTarget) }
-        stack.snp.makeConstraints {
-            $0.top.leading.trailing.equalTo(view.safeAreaLayoutGuide)
-            $0.bottom.equalTo(view.keyboardLayoutGuide.snp.top)
+        stack.addArrangedSubview(pathBar)
+        pathBar.backgroundColor = .systemBackground
+        pathBar.snp.makeConstraints { make in
+            make.height.equalTo(FilaUI.minimumTapTarget)
+        }
+        stack.snp.makeConstraints { make in
+            make.top.leading.trailing.equalTo(view.safeAreaLayoutGuide)
+            make.bottom.equalTo(view.keyboardLayoutGuide.snp.top)
         }
     }
 
@@ -186,6 +202,32 @@ final class SaveDestinationViewController: UIViewController {
         guard availability == .ready, viewIfLoaded?.window != nil,
               navigationController?.topViewController === self else { return }
         FileSession.shared.setLastDirectory(directory.path)
+    }
+
+    private func presentFavoritesPanel() {
+        guard availability != .creatingFolder, viewIfLoaded?.window != nil,
+              navigationController?.topViewController === self, presentedViewController == nil else { return }
+        let bar = pathBar
+        let anchor = bar.currentTargetFrame.map { bar.convert($0, to: nil) }
+        let origin = bar.currentTargetFrame.flatMap { frame -> CGRect? in
+            let visible = frame.intersection(bar.bounds)
+            return visible.isNull || visible.isEmpty ? nil : bar.convert(visible, to: nil)
+        }
+        let panel = PathFavoritesPanelViewController(
+            directory: directory.path,
+            sourceRect: anchor,
+            originRect: origin,
+            dismissalRect: { [weak bar] in
+                guard let bar else { return nil }
+                bar.layoutIfNeeded()
+                return bar.currentContentFrame.map { bar.convert($0, to: nil) }
+            },
+            goToPath: { [weak self] in self?.promptGoToPath() },
+            open: { [weak self] path in
+                self?.showAncestor(URL(fileURLWithPath: path, isDirectory: true))
+            },
+        )
+        present(panel, animated: true)
     }
 
     private func refreshActions() {
@@ -270,7 +312,9 @@ final class SaveDestinationViewController: UIViewController {
                 availability = .ready
                 rememberDirectory()
                 if folders.isEmpty {
-                    let title: String = if selection.fileTypes != nil {
+                    let title: String = if selection.filePickerTitle != nil {
+                        String(localized: "No matching files. Choose a different folder.")
+                    } else if selection.fileTypes != nil {
                         String(localized: "No audio files. Choose a different folder.")
                     } else {
                         selection.picksFiles

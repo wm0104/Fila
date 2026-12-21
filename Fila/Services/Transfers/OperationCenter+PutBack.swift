@@ -21,8 +21,8 @@ extension OperationCenter {
     }
 
     private func locate(_ origins: [String], identity: UUID, inTrashOf mountPoint: String) async throws -> [String: String] {
-        guard let backend = session.hello?.backend else { return [:] }
-        let directory = LocalFileBackend.trashDirectory(backend: backend, volume: mountPoint)
+        guard let backend = session.hello?.backend,
+              let directory = session.local.trashDirectory(backend: backend, volumeMountPoint: mountPoint) else { return [:] }
         let wanted = Set(origins)
         let expectedID = Data(identity.uuidString.utf8)
         var found: [String: String] = [:]

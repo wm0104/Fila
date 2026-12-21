@@ -26,6 +26,10 @@ final class OperationCenter: ObservableObject {
     private var earlyCompletions: [UInt64: (outcome: FilaFailure, skipped: Int64)] = [:]
     private var startsInFlight = 0
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+
+    var hasActiveWork: Bool {
+        startsInFlight > 0 || operations.contains(where: \.isRunning)
+    }
     private var pendingBreadcrumbs: [Breadcrumb] = []
     private var settledDaemonTaskIDs: [UUID] = []
     private var launchReconciled = false

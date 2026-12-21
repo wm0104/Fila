@@ -415,7 +415,8 @@ extension ArchiveBrowserViewController: UICollectionViewDelegate {
     }
 
     private func descend(into row: Row) {
-        stage(row) { [self] staged in
+        stage(row) { [weak self] staged in
+            guard let self else { return }
             pushDetail(ArchiveBrowserViewController(
                 title: row.entry.name,
                 archivePath: staged.path,
@@ -432,7 +433,8 @@ extension ArchiveBrowserViewController: UICollectionViewDelegate {
     }
 
     private func preview(_ row: Row) {
-        stage(row) { [self] staged in
+        stage(row) { [weak self] staged in
+            guard let self else { return }
             let directory = staged.deletingLastPathComponent()
             guard let shell = BackendScreens.shell else {
                 try? FileManager.default.removeItem(at: directory)

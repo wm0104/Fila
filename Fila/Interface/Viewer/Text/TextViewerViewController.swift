@@ -19,6 +19,11 @@ final class TextViewerViewController: TabContentViewController {
 
     private let textView = RunestoneEditorView.new()
     private let findBar = FindBar()
+    private var matchesCase = false
+    private var activeFindTerm: String?
+    private var findResult: TextSearch.Result?
+    private var findRefreshTask: Task<Void, Never>?
+    private var canReplaceText: Bool { canEdit && isEditingFile && !isSaving }
     private var pendingNotice: String?
     private var chosenLanguage: String?
 
@@ -58,6 +63,8 @@ final class TextViewerViewController: TabContentViewController {
     @available(*, unavailable)
     required init?(coder _: NSCoder) { fatalError("init(coder:) is not used") }
 
+    deinit { findRefreshTask?.cancel() }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
@@ -83,6 +90,9 @@ final class TextViewerViewController: TabContentViewController {
         findBar.do {
             $0.isHidden = true
             $0.onFind = { [weak self] term, forwards in self?.find(term, forwards: forwards) }
+            $0.onTermChange = { [weak self] in self?.clearFindResult() }
+            $0.onReplace = { [weak self] term, replacement, all in self?.replace(term, with: replacement, all: all) }
+            $0.onUndo = { [weak self] in self?.undoTextChange() }
             $0.onDismiss = { [weak self] in self?.toggleFind() }
         }
         textView.do {
@@ -188,25 +198,14 @@ final class TextViewerViewController: TabContentViewController {
         return sawBreak && previous != 13
     }
 
-    // Runestone inserts LF and normalizes pasted breaks to LF; restore CRLF on save for CRLF files.
-    private static func restoringCRLF(_ text: String) -> String {
-        var bytes: [UInt8] = []
-        bytes.reserveCapacity(text.utf8.count)
-        var previous: UInt8 = 0
-        for byte in text.utf8 {
-            if byte == 10, previous != 13 { bytes.append(13) }
-            bytes.append(byte)
-            previous = byte
-        }
-        return String(decoding: bytes, as: UTF8.self)
-    }
-
-    private func apply(text: String) {
+    private func apply(text: String, addUndoAction: Bool = false) {
         let theme = ScaledEditorTheme.theme(for: traitCollection)
         let state = language(for: text).map { TextViewState(text: text, theme: theme, language: $0) }
             ?? TextViewState(text: text, theme: theme)
-        textView.setState(state)
+        textView.setState(state, addUndoAction: addUndoAction)
         textView.backgroundColor = theme.backgroundColor
+        if addUndoAction { hasUnsavedChanges = true }
+        refreshFindHighlights()
     }
 
     private func language(for text: String) -> TreeSitterLanguage? {
@@ -233,11 +232,14 @@ final class TextViewerViewController: TabContentViewController {
         let theme = ScaledEditorTheme.theme(for: traitCollection)
         textView.theme = theme
         textView.backgroundColor = theme.backgroundColor
+        drawFindHighlights()
     }
 
     private func refreshBarItems() {
         navigationItem.title = URL(fileURLWithPath: details.path).lastPathComponent
         cancelItem.isEnabled = !isSaving
+        findBar.allowsReplacement = canReplaceText
+        findBar.allowsUndo = canReplaceText && textView.undoManager?.canUndo == true
         navigationItem.hidesBackButton = isEditingFile
         navigationItem.leftBarButtonItem = isEditingFile ? cancelItem : nil
         saveItem.isEnabled = hasUnsavedChanges && !isSaving
@@ -262,6 +264,15 @@ final class TextViewerViewController: TabContentViewController {
         let preferences = AppPreferences.shared
         let find = UIAction(title: String(localized: "Find"), image: UIImage(systemName: "magnifyingglass")) { [weak self] _ in
             self?.toggleFind()
+        }
+        let matchCase = UIAction(
+            title: String(localized: "Match Case"),
+            state: matchesCase ? .on : .off,
+        ) { [weak self] _ in
+            guard let self else { return }
+            matchesCase.toggle()
+            refreshFindHighlights()
+            refreshBarItems()
         }
         let wrap = UIAction(
             title: String(localized: "Wrap Lines"),
@@ -300,7 +311,16 @@ final class TextViewerViewController: TabContentViewController {
             image: UIImage(systemName: "paintbrush"),
             children: [toggle, UIMenu(title: String(localized: "Language"), options: .displayInline, children: [automatic] + languages)],
         )
-        return [find, wrap, highlight]
+        return [find, matchCase, wrap, highlight]
+    }
+
+    private func undoTextChange() {
+        guard canReplaceText, let undoManager = textView.undoManager, undoManager.canUndo else { return }
+        undoManager.undo()
+        let text = usesCRLF ? TextEncoding.restoringCRLF(textView.text) : textView.text
+        hasUnsavedChanges = !TextEncoding.exactlyEqual(text, savedText)
+        refreshFindHighlights()
+        refreshBarItems()
     }
 
     private func startEditing() {
@@ -331,7 +351,7 @@ final class TextViewerViewController: TabContentViewController {
 
     private func save() {
         guard canEdit, !isSaving else { return }
-        let text = usesCRLF ? Self.restoringCRLF(textView.text) : textView.text
+        let text = usesCRLF ? TextEncoding.restoringCRLF(textView.text) : textView.text
         guard let data = encoding.encode(text) else {
             return presentSaveFailure(ViewerFailure.unsupportedContent(
                 String(localized: "Some characters you typed cannot be saved in this file’s encoding. Remove them and try again."),
@@ -375,38 +395,155 @@ final class TextViewerViewController: TabContentViewController {
         presentMessage(String(localized: "Unable to Save"), message: FailureMessage.text(for: error, whileWriting: true))
     }
 
+    // MARK: - Find & Replace
+
     private func toggleFind() {
         findBar.isHidden.toggle()
-        if findBar.isHidden { findBar.endEditing(true) } else { findBar.becomeFirstResponderOnField() }
+        if findBar.isHidden {
+            findBar.endEditing(true)
+            clearFindResult()
+        } else {
+            findBar.becomeFirstResponderOnField()
+        }
     }
 
     private func find(_ term: String, forwards: Bool) {
-        guard !term.isEmpty else { return findBar.showResult(nil) }
-        let text = textView.text as NSString
-        let selection = textView.selectedRange
-        var (first, last, target): (NSRange?, NSRange?, NSRange?) = (nil, nil, nil)
-        var (count, current, position) = (0, 0, 0)
-        while position < text.length {
-            let match = text.range(of: term, options: [.caseInsensitive], range: NSRange(location: position, length: text.length - position))
-            guard match.location != NSNotFound, match.length > 0 else { break }
-            count += 1
-            if first == nil { first = match }
-            last = match
-            if forwards ? (target == nil && match.location >= NSMaxRange(selection)) : NSMaxRange(match) <= selection.location {
-                target = match
-                current = count
+        findRefreshTask?.cancel()
+        guard !term.isEmpty else { return clearFindResult() }
+        activeFindTerm = term
+        let result = TextSearch.find(
+            textView.text,
+            term: term,
+            matchCase: matchesCase,
+            selection: textView.selectedRange,
+            forwards: forwards,
+        )
+        showFindResult(result)
+        guard let result else { return }
+        textView.selectedRange = result.range
+        textView.scrollRangeToVisible(result.range)
+    }
+
+    private func clearFindResult() {
+        findRefreshTask?.cancel()
+        activeFindTerm = nil
+        findResult = nil
+        textView.highlightedRanges = []
+        findBar.showResult(nil)
+    }
+
+    private func refreshFindHighlights(inBackground: Bool = false) {
+        findRefreshTask?.cancel()
+        guard !findBar.isHidden, let term = activeFindTerm, term == findBar.term else {
+            return clearFindResult()
+        }
+        let text = textView.text
+        let matchCase = matchesCase
+        findResult = nil
+        textView.highlightedRanges = []
+        findBar.showResult(nil)
+        if !inBackground {
+            showFindResult(TextSearch.find(
+                text,
+                term: term,
+                matchCase: matchCase,
+                selection: textView.selectedRange,
+                forwards: nil,
+            ))
+            return
+        }
+        findRefreshTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled, let selection = self?.textView.selectedRange else { return }
+            let search = Task.detached(priority: .userInitiated) {
+                TextSearch.find(text, term: term, matchCase: matchCase, selection: selection, forwards: nil)
             }
-            position = NSMaxRange(match)
+            let result = await withTaskCancellationHandler {
+                await search.value
+            } onCancel: {
+                search.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            self?.showFindResult(result)
         }
-        guard let first, let last else { return findBar.showResult(String(localized: "No results")) }
-        if target == nil {
-            target = forwards ? first : last
-            current = forwards ? 1 : count
+    }
+
+    private func showFindResult(_ result: TextSearch.Result?) {
+        findResult = result
+        drawFindHighlights()
+        if let result {
+            findBar.showResult(String(format: String(localized: "%lld of %lld"), Int64(result.index), Int64(result.count)))
+        } else {
+            findBar.showResult(String(localized: "No results"))
         }
-        guard let target else { return }
-        textView.selectedRange = target
-        textView.scrollRangeToVisible(target)
-        findBar.showResult(String(format: String(localized: "%lld of %lld"), Int64(current), Int64(count)))
+    }
+
+    private func drawFindHighlights() {
+        guard let result = findResult else { textView.highlightedRanges = []; return }
+        let normal = UIColor.systemYellow.resolvedColor(with: traitCollection).withAlphaComponent(0.25)
+        let current = UIColor.systemOrange.resolvedColor(with: traitCollection).withAlphaComponent(0.55)
+        textView.highlightedRanges = result.highlights.map {
+            HighlightedRange(range: $0, color: $0 == result.range ? current : normal, cornerRadius: 5)
+        }
+    }
+
+    private func replace(_ term: String, with replacement: String, all: Bool) {
+        guard canReplaceText, !term.isEmpty else { return }
+        findRefreshTask?.cancel()
+        let highlightedRange = activeFindTerm == term ? findResult?.range : nil
+        activeFindTerm = term
+        let selection = textView.selectedRange
+        let prepared: TextReplacement.Prepared
+        switch TextReplacement.prepare(
+            textView.text,
+            term: term,
+            with: replacement,
+            matchCase: matchesCase,
+            target: all ? .all : .current(highlightedRange: highlightedRange, selection: selection),
+            encoding: encoding,
+            usesCRLF: usesCRLF,
+            byteLimit: Int(PreviewLimits.textByteCount),
+            lineByteLimit: Self.maxLineBytes,
+        ) {
+        case let .success(result):
+            guard let result else {
+                if all { showFindResult(nil) } else { find(term, forwards: true) }
+                return
+            }
+            prepared = result
+        case let .failure(failure):
+            switch failure {
+            case .tooManyMatches:
+                presentMessage(
+                    String(localized: "Unable to Replace"),
+                    message: String(localized: "Too many matches to replace at once. Use a more specific search."),
+                )
+            case .tooLarge:
+                presentMessage(
+                    String(localized: "Unable to Replace"),
+                    message: String(localized: "Replacement would make the document too large to edit."),
+                )
+            case .unsupportedEncoding:
+                presentMessage(
+                    String(localized: "Unable to Replace"),
+                    message: String(localized: "Some characters you typed cannot be saved in this file’s encoding. Remove them and try again."),
+                )
+            }
+            return
+        }
+        let projected = prepared.text
+        let ranges = prepared.ranges
+        if (projected as NSString) != (textView.text as NSString) {
+            if !all { textView.selectedRange = ranges[0] }
+            apply(text: projected, addUndoAction: true)
+        }
+        if all {
+            refreshFindHighlights()
+            findBar.showResult(String(localized: "\(ranges.count) replacements"))
+        } else {
+            textView.selectedRange = NSRange(location: ranges[0].location + replacement.utf16.count, length: 0)
+            find(term, forwards: true)
+        }
+        refreshBarItems()
     }
 }
 
@@ -422,5 +559,8 @@ extension TextViewerViewController: UIAdaptivePresentationControllerDelegate {
 }
 
 extension TextViewerViewController: TextViewDelegate {
-    func textViewDidChange(_: TextView) { hasUnsavedChanges = true }
+    func textViewDidChange(_: TextView) {
+        hasUnsavedChanges = true
+        refreshFindHighlights(inBackground: true)
+    }
 }

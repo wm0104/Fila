@@ -50,6 +50,14 @@ public enum InstallOutcome: Sendable, Equatable {
     }
 }
 
+/// LaunchServices accepting a document is a handoff, not an installation.
+public enum TrollStoreHandoffOutcome: Sendable, Equatable {
+    case opened
+    case unavailable
+    case failed(domain: String, code: Int)
+    case unanswered
+}
+
 @MainActor
 public protocol ApplicationCapability: AnyObject {
     var isEnabled: Bool { get }
@@ -58,4 +66,6 @@ public protocol ApplicationCapability: AnyObject {
     func decorationLookup() async -> (String) -> FolderDecoration?
     func manifest(ofPackageAt url: URL) async throws -> PackageManifest
     func install(packageAt url: URL) async -> InstallOutcome
+    /// The URL must name a delivered copy owned by the receiving app.
+    func openInTrollStore(packageAt url: URL) async -> TrollStoreHandoffOutcome
 }

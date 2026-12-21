@@ -15,6 +15,7 @@ final class FileSharingServer {
     private(set) var status: WebDAVServer.Status = .stopped
     private(set) var log: [WebDAVServer.LogEntry] = []
     private(set) var startFailure: String?
+    private(set) var requiresRestartBeforeConfigurationRestore = false
 
     private let server = WebDAVServer(service: WebDAVFileService())
     private var background: UIBackgroundTaskIdentifier = .invalid
@@ -41,6 +42,7 @@ final class FileSharingServer {
     }
 
     func start() {
+        requiresRestartBeforeConfigurationRestore = true
         let preferences = AppPreferences.shared
         startFailure = nil
         resolvingRoot = true

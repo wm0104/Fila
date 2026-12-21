@@ -20,7 +20,7 @@ final class GeneralSettingsViewController: UITableViewController {
         return result
     }
 
-    private static func offeredPresets() -> [LocalPreset] {
+    static func offeredPresets() -> [LocalPreset] {
         let local = FileSession.shared.local
         return local.orderedPresets.filter {
             switch $0 {
@@ -69,7 +69,7 @@ final class GeneralSettingsViewController: UITableViewController {
     override func tableView(_: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch sections[section] {
         case .browsing: BrowsingRow.allCases.count
-        case .fileOperations: FileActions.backendHasTrash ? FileOperationsRow.allCases.count : 1
+        case .fileOperations: FileActions.backendHasTrash ? FileOperationsRow.allCases.count : 0
         case .presets: presets.count
         case .scripts: 1
         }
@@ -78,7 +78,7 @@ final class GeneralSettingsViewController: UITableViewController {
     override func tableView(_: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch sections[section] {
         case .browsing: String(localized: "Browsing")
-        case .fileOperations: String(localized: "File Operations")
+        case .fileOperations: FileActions.backendHasTrash ? String(localized: "File Operations") : nil
         case .scripts: String(localized: "Scripts")
         case .presets: String(localized: "Places")
         }
@@ -120,7 +120,7 @@ final class GeneralSettingsViewController: UITableViewController {
         switch section {
         case .presets:
             let preset = presets[indexPath.row]
-            title = name(of: preset)
+            title = Self.name(of: preset)
             enabled = session.local.isPresetEnabled(preset)
             update = { [session] on in
                 do { try session.local.setPreset(preset, enabled: on) }
@@ -225,7 +225,7 @@ final class GeneralSettingsViewController: UITableViewController {
         return cell
     }
 
-    private static func name(of location: LaunchLocation) -> String {
+    static func name(of location: LaunchLocation) -> String {
         switch location {
         case .root: String(localized: "Root")
         case .home: String(localized: "Home")
@@ -257,7 +257,7 @@ final class GeneralSettingsViewController: UITableViewController {
         catch { FilaLog.error("preset order not saved: \(error)") }
     }
 
-    private func name(of preset: LocalPreset) -> String {
+    static func name(of preset: LocalPreset) -> String {
         switch preset {
         case .root:
             FileSession.shared.hello?.backend == .local(reach: .container)

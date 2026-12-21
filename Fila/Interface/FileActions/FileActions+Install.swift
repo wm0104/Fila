@@ -6,10 +6,11 @@ import UIKit
 
 extension FileActions {
     private static var appInstallInFlight = false
+    private static var packagePreparations = 0
+    static var hasActiveInstallation: Bool { appInstallInFlight || packagePreparations > 0 }
 
     func installAction(_ path: String, node: FileNode, confirm: @escaping (@escaping () -> Void) -> Void) -> UIAction? {
         guard node.kind == .regular else { return nil }
-        let name = (path as NSString).lastPathComponent
         let install: () -> Void
         switch (path as NSString).pathExtension.lowercased() {
         case "deb":
@@ -17,17 +18,11 @@ extension FileActions {
             install = { [self] in promptInstallPackage(path) }
         case "tipa":
             guard let backend = session.hello?.backend, backend != .local(reach: .container) else { return nil }
-            install = { [self] in
-                confirmDestruction(
-                    title: String(localized: "Open in TrollStore?"),
-                    message: String(localized: "Choose TrollStore to install “\(name)” without the system installer."),
-                    confirm: String(localized: "Open"),
-                ) { self.share([path]) }
-            }
+            install = { [self] in promptTrollStore(path) { self.share([path]) } }
         case "ipa":
             guard let backend = session.hello?.backend, backend != .local(reach: .container),
                   let applications = SystemCapabilities.applications else { return nil }
-            install = { [self] in promptInstallApp(path, applications: applications) }
+            install = { [self] in promptTrollStore(path) { self.promptInstallApp(path, applications: applications) } }
         default: return nil
         }
         return UIAction(title: String(localized: "Install…"), image: UIImage(systemName: "arrow.down.app")) { _ in
@@ -35,9 +30,58 @@ extension FileActions {
         }
     }
 
+    private func promptTrollStore(_ path: String, fallback: @escaping () -> Void) {
+        let name = (path as NSString).lastPathComponent
+        confirmDestruction(
+            title: String(localized: "Open in TrollStore?"),
+            message: String(localized: "Opens a copy of “\(name)” in TrollStore. The original file is kept."),
+            confirm: String(localized: "Open"),
+        ) {
+            Task { if await !self.openInTrollStore(path) { fallback() } }
+        }
+    }
+
+    /// Deliver into the receiver's Inbox first: TrollStore may still be
+    /// reading after Fila exits or sweeps its own temporary workspace.
+    private func openInTrollStore(_ path: String) async -> Bool {
+        guard let applications = SystemCapabilities.applications,
+              let location = await applications.locate(bundleIdentifier: "com.opa334.TrollStore"),
+              let dataPath = location.dataPath else { return false }
+        guard !Self.appInstallInFlight else {
+            FeedbackAlert.show(String(localized: "Installation in Progress"), message: String(localized: "Wait for the current installation to finish, then try again."))
+            return true
+        }
+        Self.appInstallInFlight = true
+        defer { Self.appInstallInFlight = false }
+        do {
+            let inbox = try await session.perform { try await TrollStoreInbox.prepare(dataPath: dataPath, access: $0) }
+            let staged = try await session.stage(path)
+            defer { try? FileManager.default.removeItem(at: staged.deletingLastPathComponent()) }
+            let unique = staged.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + "." + (path as NSString).pathExtension.lowercased())
+            try FileManager.default.moveItem(at: staged, to: unique)
+            guard await FileDelivery.deliver([.local(unique.path)], into: .local(inbox), mode: .copy, from: activePresenter) else { return true }
+            let delivered = URL(fileURLWithPath: inbox).appendingPathComponent(unique.lastPathComponent)
+            switch await applications.openInTrollStore(packageAt: delivered) {
+            case .opened:
+                return true
+            case .unavailable:
+                try await session.perform { try await $0.remove(delivered.path, directory: false, overrideGuard: false) }
+                return false
+            case .failed, .unanswered:
+                FeedbackAlert.show(
+                    String(localized: "Cannot Install"),
+                    message: String(localized: "TrollStore did not confirm opening the file. The copy is kept at \(delivered.path). Check TrollStore before trying again."),
+                )
+                return true
+            }
+        } catch { report(error); return true }
+    }
+
     private func promptInstallPackage(_ path: String) {
         let name = (path as NSString).lastPathComponent
+        Self.packagePreparations += 1
         Task {
+            defer { Self.packagePreparations -= 1 }
             let staged: URL
             do { staged = try await session.stage(path) } catch { report(error); return }
             let cleanup: @MainActor @Sendable () -> Void = { [self] in

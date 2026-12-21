@@ -216,9 +216,17 @@ public protocol FileService: AnyObject, Sendable {
 public protocol FileBackend: Backend {
     func fileService() async throws -> any FileService
     func setFavorite(_ path: ServicePath, included: Bool) throws
+    func renameFavorite(_ path: ServicePath, to name: String?)
+    func setFavoriteOrder(_ paths: [ServicePath])
     func recordVisit(_ path: ServicePath) throws
     func forgetVisit(_ path: ServicePath) throws
     func setRecordsVisits(_ enabled: Bool) throws
     func setObservationPaused(_ paused: Bool)
     func invalidate(_ directories: [ServicePath])
+}
+
+@MainActor
+public extension FileBackend {
+    func renameFavorite(_: ServicePath, to _: String?) {}
+    func setFavoriteOrder(_: [ServicePath]) {}
 }

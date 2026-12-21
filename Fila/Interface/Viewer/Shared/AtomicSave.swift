@@ -6,13 +6,16 @@ import Foundation
 import UIKit
 
 enum AtomicSave {
-    static func write(_ data: Data, to path: String, link: any LocalFileAccess) async throws {
+    @discardableResult
+    static func write(_ data: Data, to path: String, link: any LocalFileAccess) async throws -> FileIdentity {
         let directory = (path as NSString).deletingLastPathComponent
         let temporary = (directory as NSString).appendingPathComponent(".fila-tmp-\(UUID().uuidString)")
         // O_CREAT | O_EXCL prevents symlink races on the staging path.
         let file = try await DescriptorFile.open(temporary, flags: O_CREAT | O_EXCL | O_WRONLY, mode: 0o600, link: link)
+        let written: FileIdentity
         do {
             try file.write(data)
+            written = try file.currentIdentity()
             file.close()
         } catch {
             file.close()
@@ -26,6 +29,7 @@ enum AtomicSave {
             throw error
         }
         FilaLog.info("saved \(data.count) bytes to \(path)")
+        return written
     }
 
     static func target(of path: String, link: any LocalFileAccess) async throws -> FileDetails {
@@ -50,37 +54,41 @@ enum AtomicSave {
         link: any LocalFileAccess,
         from presenter: UIViewController,
     ) async throws -> Outcome {
-        let target = try await Self.target(of: path, link: link)
-        if let loaded, FileIdentity(target.node) != loaded {
-            let replace = await CardQuestion.ask(whenGone: false, from: presenter) { reply in
-                AlertViewController(
-                    title: String.LocalizationValue("File Changed on Disk"),
-                    message: String.LocalizationValue("This file was changed after you opened it. Saving replaces those changes with yours."),
-                ) { context in
-                    context.addAction(title: String.LocalizationValue("Cancel")) { reply(context, false) }
-                    context.addAction(title: String.LocalizationValue("Replace"), attribute: .accent) { reply(context, true) }
-                }
-            }
-            guard replace else { return .kept }
+        try await AtomicSaveOperation.run(path: path, expecting: loaded) { path in
+            let target = try await Self.target(of: path, link: link)
+            return .init(path: target.path, identity: FileIdentity(target.node))
+        } confirm: {
+            await confirmReplacement(from: presenter)
+        } publish: { path in
+            try await write(data, to: path, link: link)
         }
-        try await write(data, to: target.path, link: link)
-        let written = try? await link.details(of: target.path)
-        return .saved(written.map { FileIdentity($0.node) })
     }
 
-    enum Outcome {
-        case saved(FileIdentity?)
-        case kept
+    @MainActor
+    static func confirmReplacement(from presenter: UIViewController) async -> Bool {
+        await CardQuestion.ask(whenGone: false, from: presenter) { reply in
+            AlertViewController(
+                title: String.LocalizationValue("File Changed on Disk"),
+                message: String.LocalizationValue("This file was changed after you opened it. Saving replaces those changes with yours."),
+            ) { context in
+                context.addAction(title: String.LocalizationValue("Cancel")) { reply(context, false) }
+                context.addAction(title: String.LocalizationValue("Replace"), attribute: .accent) { reply(context, true) }
+            }
+        }
     }
-}
 
-struct FileIdentity: Equatable, Sendable {
-    var inode: UInt64
-    var size: Int64
-    var modified: Double
+    typealias Outcome = AtomicSaveOperation.Outcome
 }
 
 extension FileIdentity {
+    init(_ status: stat) {
+        self.init(
+            inode: UInt64(status.st_ino),
+            size: Int64(status.st_size),
+            modified: Double(status.st_mtimespec.tv_sec) + Double(status.st_mtimespec.tv_nsec) / 1_000_000_000,
+        )
+    }
+
     init(_ node: FileNode) {
         self.init(inode: node.inode, size: node.size, modified: node.modified)
     }

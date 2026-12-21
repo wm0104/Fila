@@ -2,7 +2,7 @@ import Foundation
 import UniformTypeIdentifiers
 
 public enum FileFormat: Sendable, Hashable, CaseIterable {
-    case propertyList, machO, archive, image, audio, video, pdf, document, sqlite, text, binary
+    case propertyList, machO, archive, image, audio, video, pdf, document, html, sqlite, text, binary
 
     public static let detectionByteCount = 512
 
@@ -113,8 +113,9 @@ private func extensionMatch(_ name: String) -> FileFormat? {
     case "pdf": return .pdf
     case "db", "sqlite", "sqlite3": return .sqlite
     case "bin": return .binary
+    case "html", "htm", "xhtml": return .html
     case "txt", "md", "json", "log", "sh", "conf", "cfg", "ini", "yml", "yaml", "c", "h", "m",
-         "mm", "swift", "js", "py", "rb", "html", "css", "xml", "caml", "pl", "list": return .text
+         "mm", "swift", "js", "py", "rb", "css", "xml", "caml", "pl", "list": return .text
     default: break
     }
     guard !ext.isEmpty, let type = UTType(filenameExtension: ext), !type.isDynamic else { return nil }
