@@ -87,6 +87,7 @@ LOCALIZATION_CHECK  := $(ROOT_DIR)/Scripts/check-localization.sh
 STALE_STRINGS       := $(ROOT_DIR)/Scripts/remove-stale-strings.py
 EXTRACTED_STRINGS   := $(ROOT_DIR)/Scripts/check-extracted-strings.py
 ACCESSIBILITY_CHECK := $(ROOT_DIR)/Scripts/check-accessibility.py
+ARCH_CHECK          := $(ROOT_DIR)/Scripts/check-architecture.py
 FLOOR_AUDIT         := $(ROOT_DIR)/Scripts/audit-ios-floor.sh
 WEBUI_BUILDER       := $(ROOT_DIR)/Scripts/build-webui.sh
 
@@ -139,7 +140,7 @@ endif
 .PHONY: all help print-version print-build-number print-deb-path print-tipa-path \
 	print-ipa-path print-flavor \
 	set-version bump-build require-sdk check remove-stale harness build compile build-sandboxed compile-sandboxed sim vphone \
-	_build-ios _build-ios-sandboxed _package-deb _packages _packages-full _packages-sandboxed \
+	_build-ios _build-ios-sandboxed _package-deb _package-tipa _packages _packages-full _packages-release _packages-sandboxed \
 	deb deb-roothide deb-rootless deb-all tipa ipa packages install clean
 
 all: packages
@@ -222,7 +223,7 @@ check:
 	@test -f "$(CONTROL_TEMPLATE)" || { echo "error: Debian control template is missing" >&2; exit 66; }
 	@command -v zip >/dev/null || { echo "error: zip is required" >&2; exit 69; }
 	@test -f "$(PACKAGE_DIR)/Package.swift" || { echo "error: Packages/FilaKit/Package.swift is missing" >&2; exit 66; }
-	@for script in "$(DEB_PACKAGER)" "$(DEB_VERIFIER)" "$(IPA_PACKAGER)" "$(IPA_VERIFIER)" "$(VERSION_APPLIER)" "$(XCODEBUILD_WRAPPER)" "$(DEVICE_INSTALLER)" "$(UI_LIBRARY_CHECK)" "$(LOCALIZATION_CHECK)" "$(STALE_STRINGS)" "$(ACCESSIBILITY_CHECK)" "$(WEBUI_BUILDER)" "$(FLOOR_AUDIT)"; do \
+	@for script in "$(DEB_PACKAGER)" "$(DEB_VERIFIER)" "$(IPA_PACKAGER)" "$(IPA_VERIFIER)" "$(VERSION_APPLIER)" "$(XCODEBUILD_WRAPPER)" "$(DEVICE_INSTALLER)" "$(UI_LIBRARY_CHECK)" "$(LOCALIZATION_CHECK)" "$(STALE_STRINGS)" "$(ACCESSIBILITY_CHECK)" "$(ARCH_CHECK)" "$(WEBUI_BUILDER)" "$(FLOOR_AUDIT)"; do \
 		test -x "$$script" || { echo "error: $$script is not executable" >&2; exit 66; }; \
 	done
 	@for xcconfig in Version Base Development Release; do \
@@ -261,6 +262,7 @@ check:
 	@if [ -n "$${CI:-}" ]; then "$(STALE_STRINGS)" --check; else "$(STALE_STRINGS)"; fi
 	@"$(LOCALIZATION_CHECK)"
 	@"$(ACCESSIBILITY_CHECK)" $(SWIFT_SOURCE_ROOTS)
+	@"$(ARCH_CHECK)"
 	@Scripts/check-process-launch.sh
 
 # The FilaKit tests, on the Mac, against a real filesystem. This is where a
@@ -407,11 +409,19 @@ _packages:
 	@$(MAKE) --no-print-directory _packages-full
 	@$(MAKE) --no-print-directory _packages-sandboxed
 
+_package-tipa:
+	"$(IPA_PACKAGER)" "$(APP_BUNDLE)" tipa "$(TIPA_OUTPUT)" "$(APP_VERSION)" "$(ENTITLEMENTS)"
+
 # Both .deb layouts and the .tipa: one Fila.app, three archives.
 _packages-full:
 	@$(MAKE) --no-print-directory _package-deb FLAVOR=roothide
 	@$(MAKE) --no-print-directory _package-deb FLAVOR=rootless
-	"$(IPA_PACKAGER)" "$(APP_BUNDLE)" tipa "$(TIPA_OUTPUT)" "$(APP_VERSION)" "$(ENTITLEMENTS)"
+	@$(MAKE) --no-print-directory _package-tipa
+
+# RootHide (arm64e) .deb and TrollStore .tipa only.
+_packages-release:
+	@$(MAKE) --no-print-directory _package-deb FLAVOR=roothide
+	@$(MAKE) --no-print-directory _package-tipa
 
 _packages-sandboxed:
 	"$(IPA_PACKAGER)" "$(SANDBOX_APP_BUNDLE)" ipa "$(IPA_OUTPUT)" "$(APP_VERSION)"

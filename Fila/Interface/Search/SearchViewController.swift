@@ -4,7 +4,6 @@ import SnapKit
 import Then
 import UIKit
 
-/// Name-only recursive search within the current directory or the active backend's root.
 final class SearchViewController: TabContentViewController {
     enum Scope {
         case folder
@@ -18,10 +17,9 @@ final class SearchViewController: TabContentViewController {
     private var searchID = UUID()
     private var renderedQuery: String?
     private var renderedScope: Scope?
+    private var renderedCompactLayout = AppPreferences.shared.usesCompactLayout
     private var hits: [FileSearchResult] = []
     private var walk: Task<Void, Never>?
-    /// A subtree walk a newer search in this tab stopped; run again when this
-    /// page appears.
     private var interruptedQuery: String?
     private var query = ""
     private var isSearching = false
@@ -29,7 +27,7 @@ final class SearchViewController: TabContentViewController {
     private var changes = FileSearchChanges()
     private var refreshTask: Task<Void, Never>?
     private var borrowedLeftItems: [UIBarButtonItem]?
-    private lazy var moreButton = SearchViewController.actionsItem(menu: nil)
+    private lazy var moreButton = Self.actionsItem(menu: nil)
 
     private var searchRoot: String {
         scope == .folder ? root : session.local.rootPath
@@ -37,15 +35,15 @@ final class SearchViewController: TabContentViewController {
     private var currentDirectory = ""
     private var lastProgressDraw = Date.distantPast
     private var lastHitsDraw = Date.distantPast
+    private var hasFooterLayout = false
+    private var hasActivatedSearch = false
+    private var hasOfferedKeyboard = false
+    private var isSuppressingDismissPop = false
+    private var shouldPopOnDismiss = false
 
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, FileSearchResult>!
-    /// Stands in for the search field's magnifier while a walk is still
-    /// running behind rows that are already on screen.
-    private let spinner = UIActivityIndicatorView(style: .medium).then {
-        $0.isAccessibilityElement = false
-    }
-
+    private let spinner = UIActivityIndicatorView(style: .medium).then { $0.isAccessibilityElement = false }
     private var magnifier: UIView?
 
     init(root: String, query: String? = nil, scope: Scope = .folder) {
@@ -56,8 +54,6 @@ final class SearchViewController: TabContentViewController {
         title = String(localized: "Search")
         trailingNavigationItems = [moreButton]
         updateScopeMenu()
-        // The folder being searched, then this screen; a crumb on the
-        // folder or an ancestor goes back to its browser.
         decorationSource = LocalPathDecoration(
             directory: root,
             screen: PathBarView.Crumb(title: title ?? "", icon: UIImage(systemName: "magnifyingglass")),
@@ -65,9 +61,7 @@ final class SearchViewController: TabContentViewController {
     }
 
     @available(*, unavailable)
-    required init?(coder _: NSCoder) {
-        fatalError("not supported")
-    }
+    required init?(coder _: NSCoder) { fatalError("not supported") }
 
     deinit {
         walk?.cancel()
@@ -79,21 +73,21 @@ final class SearchViewController: TabContentViewController {
         view.backgroundColor = .systemBackground
         definesPresentationContext = true
 
-        let search = UISearchController(searchResultsController: nil)
-        search.delegate = self
-        search.searchBar.delegate = self
-        search.searchBar.placeholder = String(localized: "Search file names")
-        // A name is matched as typed: `it's` must not become `it’s`.
-        search.searchBar.searchTextField.do {
-            $0.autocapitalizationType = .none
-            $0.autocorrectionType = .no
-            $0.spellCheckingType = .no
-            $0.smartQuotesType = .no
-            $0.smartDashesType = .no
-            $0.smartInsertDeleteType = .no
+        let search = UISearchController(searchResultsController: nil).then {
+            $0.delegate = self
+            $0.searchBar.delegate = self
+            $0.searchBar.placeholder = String(localized: "Search file names")
+            $0.searchBar.searchTextField.do {
+                $0.autocapitalizationType = .none
+                $0.autocorrectionType = .no
+                $0.spellCheckingType = .no
+                $0.smartQuotesType = .no
+                $0.smartDashesType = .no
+                $0.smartInsertDeleteType = .no
+            }
+            $0.obscuresBackgroundDuringPresentation = false
+            $0.hidesNavigationBarDuringPresentation = false
         }
-        search.obscuresBackgroundDuringPresentation = false
-        search.hidesNavigationBarDuringPresentation = false
         installSearch(search)
         magnifier = search.searchBar.searchTextField.leftView
 
@@ -104,36 +98,30 @@ final class SearchViewController: TabContentViewController {
             $0.allowsMultipleSelectionDuringEditing = true
         }
         view.addSubview(collectionView)
-        collectionView.snp.makeConstraints { make in
-            make.top.bottom.equalToSuperview()
-            make.leading.trailing.equalTo(view.safeAreaLayoutGuide)
+        collectionView.snp.makeConstraints {
+            $0.top.bottom.equalToSuperview()
+            $0.leading.trailing.equalTo(view.safeAreaLayoutGuide)
         }
         if #available(iOS 26.0, *) {
             collectionView.topEdgeEffect.style = .soft
             collectionView.bottomEdgeEffect.style = .soft
         }
 
-        // Both scopes include descendants, so every hit needs its location.
         let cell = UICollectionView.CellRegistration<IconRowCell, FileSearchResult> { [weak self] cell, _, hit in
             cell.configure(
                 name: hit.node.name,
                 detail: FilePresentation.visibleName(hit.directory),
                 image: FilePresentation.image(for: hit.node),
                 highlight: self?.query,
+                showsDisclosure: hit.node.isNavigable,
+                allowsMultiselect: true,
+                density: AppPreferences.shared.usesCompactLayout ? .compact : .regular
             )
             cell.showThumbnail(for: hit.path, node: hit.node, session: .shared)
-            cell.accessories = [.multiselect(displayed: .whenEditing)]
-            if hit.node.isNavigable {
-                cell.accessories.append(.disclosureIndicator(displayed: .whenNotEditing))
-            }
         }
         dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { collection, indexPath, hit in
             collection.dequeueConfiguredReusableCell(using: cell, for: indexPath, item: hit)
         }
-        // The walk stops at `FileSearch.resultLimit`, and never enters a link;
-        // a page that looked complete would be a lie the user cannot detect.
-        // The footer exists only while there is something to confess (see
-        // `layout(footer:)`).
         let footer = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
             elementKind: UICollectionView.elementKindSectionFooter,
         ) { [weak self] cell, _, _ in
@@ -144,14 +132,15 @@ final class SearchViewController: TabContentViewController {
         dataSource.supplementaryViewProvider = { collection, _, indexPath in
             collection.dequeueConfiguredReusableSupplementary(using: footer, for: indexPath)
         }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(preferencesChanged),
+            name: .filaPreferencesChanged,
+            object: nil
+        )
         search.searchBar.text = initialQuery
         start(initialQuery ?? "")
     }
-
-    /// An empty search page has one thing to do; put the caret in the field.
-    /// Only the first time: coming Back to results keeps the keyboard down.
-    private var hasActivatedSearch = false
-    private var hasOfferedKeyboard = false
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -160,39 +149,27 @@ final class SearchViewController: TabContentViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        resumeWalk()
-        guard !hasActivatedSearch else { return }
-        hasActivatedSearch = true
-        if (initialQuery ?? "").isEmpty {
-            // Focus is taken in `didPresentSearchController` once the bar is
-            // presented; activation is what presents it.
-            navigationItem.searchController?.isActive = true
-            navigationItem.searchController?.searchBar.becomeFirstResponder()
-        }
-    }
-
-    /// From did-appear, not will-appear: an interactive swipe back that is
-    /// cancelled sends both pages `viewWillAppear`, and each would restart
-    /// its walk and stop the other's over a gesture that went nowhere.
-    private func resumeWalk() {
         if let query = interruptedQuery {
             start(query)
         } else if walk != nil {
             interruptOtherWalks()
         }
+        guard !hasActivatedSearch else { return }
+        hasActivatedSearch = true
+        if (initialQuery ?? "").isEmpty {
+            navigationItem.searchController?.isActive = true
+            navigationItem.searchController?.searchBar.becomeFirstResponder()
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        // Deactivate only when navigation leaves this page, not when the
-        // search controller itself is being presented. Keep its query and
-        // results attached so Back does not rebuild the search interface.
-        if isMovingFromParent
-            || navigationController?.topViewController !== self
-            || isBeingDismissed
-            || navigationController?.isBeingDismissed == true
+        if isMovingFromParent || navigationController?.topViewController !== self
+            || isBeingDismissed || navigationController?.isBeingDismissed == true
         {
+            isSuppressingDismissPop = true
             navigationItem.searchController?.isActive = false
+            isSuppressingDismissPop = false
         }
     }
 
@@ -206,16 +183,12 @@ final class SearchViewController: TabContentViewController {
     }
 
     private func updateScopeMenu() {
-        let options: [(Scope, String)] = [
-            (.folder, String(localized: "Current Directory")),
-            (.entireSystem, String(localized: "Entire System")),
+        let options: [(Scope, String, String)] = [
+            (.folder, String(localized: "Current Directory"), "folder"),
+            (.entireSystem, String(localized: "Entire System"), "square.stack.3d.up"),
         ]
-        let actions = options.map { option, title in
-            UIAction(
-                title: title,
-                image: UIImage(systemName: option == .folder ? "folder" : "square.stack.3d.up"),
-                state: scope == option ? .on : .off,
-            ) { [weak self] _ in
+        let actions = options.map { option, title, symbol in
+            UIAction(title: title, image: UIImage(systemName: symbol), state: scope == option ? .on : .off) { [weak self] _ in
                 self?.selectScope(option)
             }
         }
@@ -238,7 +211,6 @@ final class SearchViewController: TabContentViewController {
         guard self.scope != scope else { return }
         self.scope = scope
         updateScopeMenu()
-        // A subtree walk is deliberate; switching the scope must not start one.
         start("")
     }
 
@@ -286,18 +258,30 @@ final class SearchViewController: TabContentViewController {
         }
     }
 
+    @objc private func preferencesChanged() {
+        guard isViewLoaded else { return }
+        let compact = AppPreferences.shared.usesCompactLayout
+        guard renderedCompactLayout != compact else { return }
+        renderedCompactLayout = compact
+        var snapshot = dataSource.snapshot()
+        snapshot.reconfigureItems(snapshot.itemIdentifiers)
+        dataSource.apply(snapshot, animatingDifferences: false, completion: nil)
+        collectionView.setCollectionViewLayout(makeLayout(), animated: false)
+    }
+
     private func apply() {
+        guard isViewLoaded else { return }
         var snapshot = NSDiffableDataSourceSnapshot<Int, FileSearchResult>()
         snapshot.appendSections([0])
         snapshot.appendItems(hits)
-        // Identity describes the file, not the highlighted query. Retained
-        // rows must be configured again even when the result set is unchanged.
-        if renderedQuery != query || renderedScope != scope {
+        let compact = AppPreferences.shared.usesCompactLayout
+        if renderedQuery != query || renderedScope != scope || renderedCompactLayout != compact {
             let existing = Set(dataSource.snapshot().itemIdentifiers)
-            snapshot.reconfigureItems(hits.filter { existing.contains($0) })
+            snapshot.reconfigureItems(hits.filter(existing.contains))
         }
         renderedQuery = query
         renderedScope = scope
+        renderedCompactLayout = compact
         dataSource.apply(snapshot, animatingDifferences: false) { [weak self] in
             self?.updateSelectionChrome()
         }
@@ -306,13 +290,12 @@ final class SearchViewController: TabContentViewController {
             hasFooterLayout = showsFooter
             collectionView.setCollectionViewLayout(makeLayout(), animated: false)
         } else if showsFooter {
-            // Same layout, possibly a new confession: redraw the footer text.
             collectionView.collectionViewLayout.invalidateLayout()
         }
         updateStatus()
     }
 
-    // MARK: - Selection, using the browser's controls and native list interaction
+    // MARK: - Selection
 
     override func setEditing(_ editing: Bool, animated: Bool) {
         let changed = editing != isEditing
@@ -352,12 +335,11 @@ final class SearchViewController: TabContentViewController {
         let selection = selectedHits
         navigationItem.title = selection.isEmpty
             ? String(localized: "Select Items") : String(localized: "\(selection.count) Selected")
-        let cancel = UIBarButtonItem(image: UIImage(systemName: "xmark"), primaryAction: UIAction { [weak self] _ in
-            self?.setEditing(false, animated: true)
-        })
-        cancel.accessibilityLabel = String(localized: "Cancel")
-        cancel.title = String(localized: "Cancel")
-        navigationItem.leftBarButtonItems = [cancel]
+        navigationItem.leftBarButtonItems = [
+            UIBarButtonItem.icon(systemName: "xmark", title: String(localized: "Cancel")) { [weak self] in
+                self?.setEditing(false, animated: true)
+            },
+        ]
         trailingNavigationItems = []
         let items = selectionToolbar
         let count = dataSource.snapshot().numberOfItems
@@ -379,14 +361,12 @@ final class SearchViewController: TabContentViewController {
     }
 
     private lazy var selectionToolbar: (selectAll: UIBarButtonItem, delete: UIBarButtonItem) = {
-        let selectAll = UIBarButtonItem(
-            image: UIImage(systemName: "checkmark.circle"),
-            primaryAction: UIAction { [weak self] _ in self?.toggleSelectAll() },
-        )
-        let delete = UIBarButtonItem(image: UIImage(systemName: "trash"), primaryAction: UIAction { [weak self] _ in
+        let selectAll = UIBarButtonItem.icon(systemName: "checkmark.circle", title: String(localized: "Select All")) { [weak self] in
+            self?.toggleSelectAll()
+        }
+        let delete = UIBarButtonItem.icon(systemName: "trash", title: FileActions.deleteTitle) { [weak self] in
             self?.deleteSelection()
-        })
-        delete.tintColor = .systemRed
+        }.then { $0.tintColor = .systemRed }
         if #available(iOS 26.0, *) {
             selectAll.sharesBackground = false
             delete.sharesBackground = false
@@ -413,7 +393,6 @@ final class SearchViewController: TabContentViewController {
         let selection = selectedHits
         guard !selection.isEmpty else { return }
         let trashed = selection.filter { FileActions.isTrashDestination($0.directory) }.count
-        // Do not re-trash old items and replace their recorded recovery origins.
         if FileActions.movesToTrash, trashed > 0, trashed < selection.count {
             presentMessage(
                 String(localized: "Select Items"),
@@ -425,7 +404,7 @@ final class SearchViewController: TabContentViewController {
             .delete(selection.map(\.path), permanently: trashed == selection.count)
     }
 
-    // MARK: - Reconcile changed results without restarting a whole-system walk
+    // MARK: - Change Reconciliation
 
     private func stillExists(_ path: String) async -> Bool {
         do {
@@ -434,7 +413,7 @@ final class SearchViewController: TabContentViewController {
         } catch let failure as FilaFailure where failure.code == .notFound || failure.systemError == ENOENT {
             return false
         } catch {
-            return true // An unreadable or disconnected path is not a confirmed removal.
+            return true
         }
     }
 
@@ -459,7 +438,6 @@ final class SearchViewController: TabContentViewController {
         }
     }
 
-    /// Shared by the existing footer and empty state, including zero-hit failures.
     private var scopeNotes: String? {
         var lines: [String] = []
         if scope == .entireSystem {
@@ -492,32 +470,19 @@ final class SearchViewController: TabContentViewController {
         hits.isEmpty ? nil : scopeNotes
     }
 
-    private var hasFooterLayout = false
-
-    /// Built like the browser's list: `footerMode` on a plain list pins its
-    /// footer to the visible bounds, and this one has to end the list, not
-    /// hover over the last rows.
     private func makeLayout() -> UICollectionViewLayout {
         var configuration = UICollectionLayoutListConfiguration(appearance: .plain)
         configuration.backgroundColor = .clear
         let footer = hasFooterLayout
         return UICollectionViewCompositionalLayout { _, environment in
             let section = NSCollectionLayoutSection.list(using: configuration, layoutEnvironment: environment)
-            if footer {
-                section.boundarySupplementaryItems = [FileBrowserViewController.footerItem()]
-            }
+            if footer { section.boundarySupplementaryItems = [FileBrowserViewController.footerItem()] }
             return section
         }
     }
 
     private func updateStatus() {
-        // The empty states are read while the keyboard is up; centre them in
-        // the band above it instead of behind it.
         collectionView.showStatus(status, followsKeyboard: true)
-        // Empty results already show their own loading indicator. Once hits
-        // arrive, the only remaining question is whether more may come, and
-        // the search field's magnifier is the one slot that can say so
-        // without adding a row.
         let field = navigationItem.searchController?.searchBar.searchTextField
         if isSearching || refreshTask != nil, !hits.isEmpty {
             spinner.startAnimating()
@@ -537,21 +502,23 @@ final class SearchViewController: TabContentViewController {
         apply()
     }
 
-    /// One subtree walk per tab: the newest search's. A search pushed over
-    /// another — by hand, or by a `fila://search` link, which anything on
-    /// the device can send — stops the walks under it, which start again
-    /// when their page comes back. Without this, every link stacked another
-    /// whole-filesystem walk.
-    private func interruptOtherWalks() {
-        for case let other as SearchViewController in navigationController?.viewControllers ?? [] where other !== self {
-            other.interruptWalk()
-        }
+    private func popAfterClosingSearch() {
+        stopSearch()
+        guard let navigation = navigationController,
+              navigation.topViewController === self,
+              navigation.viewControllers.count > 1,
+              !isMovingFromParent,
+              !isBeingDismissed else { return }
+        navigation.popViewController(animated: true)
     }
 
-    private func interruptWalk() {
-        guard walk != nil else { return }
-        stopSearch()
-        interruptedQuery = query
+    private func interruptOtherWalks() {
+        for case let other as SearchViewController in navigationController?.viewControllers ?? []
+            where other !== self && other.walk != nil
+        {
+            other.stopSearch()
+            other.interruptedQuery = other.query
+        }
     }
 
     private var status: StatusView.Content? {
@@ -578,23 +545,26 @@ final class SearchViewController: TabContentViewController {
 }
 
 extension SearchViewController: UISearchControllerDelegate {
-    /// The keyboard does not follow activation on its own, and at callback
-    /// time the presentation transition is still running — a direct
-    /// `becomeFirstResponder()` is refused. One runloop turn later the field
-    /// accepts the focus. A user-activated bar is already focused, making
-    /// this a harmless no-op there.
+    /// Defer focus one turn: becomeFirstResponder() is ignored mid-presentation.
     func didPresentSearchController(_ searchController: UISearchController) {
         guard !hasOfferedKeyboard else { return }
         hasOfferedKeyboard = true
-        DispatchQueue.main.async {
-            searchController.searchBar.becomeFirstResponder()
-        }
+        DispatchQueue.main.async { searchController.searchBar.becomeFirstResponder() }
+    }
+
+    func willDismissSearchController(_: UISearchController) {
+        shouldPopOnDismiss = !isSuppressingDismissPop
+    }
+
+    func didDismissSearchController(_: UISearchController) {
+        guard shouldPopOnDismiss else { return }
+        shouldPopOnDismiss = false
+        popAfterClosingSearch()
     }
 }
 
 extension SearchViewController: UISearchBarDelegate {
     func searchBar(_: UISearchBar, textDidChange _: String) {
-        // Both scopes recurse; typing cancels stale work, Search submits a walk.
         start("")
     }
 
@@ -605,6 +575,9 @@ extension SearchViewController: UISearchBarDelegate {
 
     func searchBarCancelButtonClicked(_: UISearchBar) {
         stopSearch()
+        if navigationItem.searchController?.isActive != true {
+            popAfterClosingSearch()
+        }
     }
 }
 
@@ -636,28 +609,17 @@ extension SearchViewController: UICollectionViewDelegate {
         }
     }
 
-    /// The shared file menu also lets a search result reveal its location.
-    func collectionView(
-        _: UICollectionView,
-        contextMenuConfigurationForItemAt indexPath: IndexPath,
-        point _: CGPoint,
-    ) -> UIContextMenuConfiguration? {
+    func collectionView(_: UICollectionView, contextMenuConfigurationForItemAt indexPath: IndexPath, point _: CGPoint) -> UIContextMenuConfiguration? {
         guard !isEditing, let hit = dataSource.itemIdentifier(for: indexPath) else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             guard let self else { return nil }
             var additional: [UIMenuElement] = [
-                UIAction(
-                    title: String(localized: "Reveal in Folder"),
-                    image: UIImage(systemName: "folder"),
-                ) { [weak self] _ in
+                UIAction(title: String(localized: "Reveal in Folder"), image: UIImage(systemName: "folder")) { [weak self] _ in
                     self?.shell?.follow(.reveal(hit.path))
                 },
             ]
             if hit.node.isNavigable {
-                additional.append(UIAction(
-                    title: String(localized: "Open in New Tab"),
-                    image: UIImage(systemName: "plus.square.on.square"),
-                ) { [weak self] _ in
+                additional.append(UIAction(title: String(localized: "Open in New Tab"), image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in
                     self?.shell?.openInNewTab(hit.path)
                 })
             }
@@ -666,12 +628,7 @@ extension SearchViewController: UICollectionViewDelegate {
             }
             return UIMenu(
                 title: hit.node.name,
-                children: actions.menuElements(
-                    for: hit.path,
-                    node: hit.node,
-                    additional: additional,
-                    preview: { [weak self] in self?.open(hit) },
-                ),
+                children: actions.menuElements(for: hit.path, node: hit.node, additional: additional) { [weak self] in self?.open(hit) },
             )
         }
     }

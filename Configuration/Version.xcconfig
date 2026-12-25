@@ -5,7 +5,6 @@
 // silently shadows these and ships the wrong build number — `make check`
 // rejects that, keep it that way.
 
-MARKETING_VERSION = 0.8.4
-// Debian revision and in-app display suffix; the Apple bundle stays numeric.
-FILA_VERSION_SUFFIX = -2
-CURRENT_PROJECT_VERSION = 268
+MARKETING_VERSION = 0.8.12
+FILA_VERSION_SUFFIX = 
+CURRENT_PROJECT_VERSION = 274

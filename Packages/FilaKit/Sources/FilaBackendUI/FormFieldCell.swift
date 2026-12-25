@@ -3,9 +3,6 @@
     import Then
     import UIKit
 
-    /// One labelled text field in a grouped row: the title leading, the value
-    /// typed trailing, the way Settings lays out a form. Shared by every
-    /// module's connection setup.
     public final class FormFieldCell: UITableViewCell {
         public struct Configuration {
             public var title: String
@@ -58,15 +55,14 @@
             }
             contentView.addSubview(row)
             row.snp.makeConstraints { make in
-                make.edges.equalTo(contentView.layoutMarginsGuide)
+                make.leading.trailing.equalTo(contentView.layoutMarginsGuide)
+                make.top.bottom.equalToSuperview().inset(FilaUI.Spacing.small)
                 make.height.greaterThanOrEqualTo(FilaUI.minimumTapTarget - 2 * FilaUI.Spacing.small)
             }
         }
 
         @available(*, unavailable)
-        public required init?(coder _: NSCoder) {
-            fatalError("init(coder:) has not been implemented")
-        }
+        public required init?(coder _: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
         public func configure(_ configuration: Configuration, onChange: @escaping (String) -> Void) {
             titleLabel.text = configuration.title
@@ -81,22 +77,10 @@
             self.onChange = onChange
         }
 
-        public func beginEditing() {
-            field.becomeFirstResponder()
-        }
+        public func beginEditing() { field.becomeFirstResponder() }
+        public func setPlaceholder(_ placeholder: String) { field.placeholder = placeholder }
 
-        /// A placeholder that changes under a live field, without a reload that
-        /// would take the keyboard away.
-        public func setPlaceholder(_ placeholder: String) {
-            field.placeholder = placeholder
-        }
-
-        @objc private func changed() {
-            onChange?(field.text ?? "")
-        }
-
-        @objc private func finishTextEntry(_ sender: UITextField) {
-            sender.resignFirstResponder()
-        }
+        @objc private func changed() { onChange?(field.text ?? "") }
+        @objc private func finishTextEntry(_ sender: UITextField) { sender.resignFirstResponder() }
     }
 #endif

@@ -6,169 +6,143 @@ import FilaProtocol
 import FilaRemote
 import UIKit
 
-/// Browser navigation, selection, and transfer UI. File actions are shared
-/// with previews and editors through `FileActions`.
-///
-/// None of this decides whether an operation is allowed — `FilaGuard` runs in
-/// the daemon and is the only thing that does. A greyed item here is a courtesy
-/// to save a round trip, nothing more.
 extension FileBrowserViewController {
-    var deleteTitle: String {
-        FileActions.deleteTitle
-    }
-
     private var fileActions: FileActions {
         FileActions(presenter: self, directory: directory, removals: self)
     }
 
-    // MARK: - Menus
-
     func contextMenu(for node: FileNode) -> UIMenu {
         let path = path(of: node)
-        var file: [UIMenuElement] = []
-        // Only folders: a tab is somewhere to be, and "open this PNG in a new
-        // tab" has no answer that is not a viewer with no way back. Not in the
-        // trash, where `FileActions` hands back Put Back and little else.
+        var navigation: [UIMenuElement] = []
         if node.isNavigable, !isTrash {
-            // Alone in its group: a folder's menu leads with where else the
-            // folder can go, then everything that acts on it here.
-            file.append(UIMenu(options: .displayInline, children: [
-                UIAction(
-                    title: String(localized: "Open in New Tab"),
-                    image: UIImage(systemName: "plus.square.on.square"),
-                ) { [weak self] _ in
-                    self?.shell?.openInNewTab(path)
-                },
-            ]))
+            navigation.append(UIAction(title: String(localized: "Open in New Tab"), image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in
+                self?.shell?.openInNewTab(path)
+            })
         }
-        // A link's row now draws its target's icon, so "where does this
-        // actually go" is the question the row raises and this is the answer to
-        // it. Disabled rather than absent when the link dangles: the item
-        // missing would read as the menu not having it, and an alert after the
-        // tap makes a person ask a question they could have been spared.
         if node.kind == .symbolicLink, !isTrash, let link = node.link {
             let broken = link.isBroken
-            file.append(UIAction(
+            navigation.append(UIAction(
                 title: String(localized: "Show Original"),
                 subtitle: broken ? String(localized: "The original item no longer exists.") : nil,
                 image: UIImage(systemName: "arrowshape.turn.up.right.circle"),
                 attributes: broken ? .disabled : [],
             ) { [weak self] _ in
                 guard let self, let original = originalPath(of: node) else { return }
-                // A directory is somewhere to be, a file is something to be
-                // shown in its folder — the router's `.directory` and
-                // `.reveal`, where `fila://` links land, so it goes through
-                // them rather than past them. The kind is already known, so
-                // there is no lookup. Both re-root the tab: see
-                // `open(directory:)` for why going anywhere that is not a
-                // child of this folder is a jump.
                 shell?.follow(link.resolvedKind == .directory ? .directory(original) : .reveal(original))
             })
         }
-
-        // No title: the menu was opened on the row, and its name is the row.
         return UIMenu(
+            title: node.name,
             children: fileActions.menuElements(
                 for: path,
                 node: node,
-                additional: file,
+                additional: navigation,
                 select: isEditing ? nil : { [weak self] in self?.select(node) },
                 preview: { [weak self] in self?.preview(node) },
             ),
         )
     }
 
-    /// Takes the trash's place in the folder menu, where New would be. Not
-    /// while the listing still streams: emptying what has arrived so far
-    /// would leave the rest with a confirmation that named the wrong count.
+    func selectionContextMenu() -> UIMenu? {
+        let paths = selectedPaths()
+        guard !paths.isEmpty else { return nil }
+        let title = String(localized: "\(paths.count) items")
+        if isTrash {
+            let putBack = UIAction(title: String(localized: "Put Back"), image: UIImage(systemName: "arrow.uturn.backward")) { [weak self] _ in
+                self?.putBack(paths)
+            }
+            let delete = UIAction(title: String(localized: "Delete Permanently"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                self?.delete(paths, permanently: true)
+            }
+            return UIMenu(title: title, children: FilaMenu.groups([putBack], [delete]))
+        }
+        let editing: [UIMenuElement] = [
+            UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                self?.takeSelection(cut: false)
+            },
+            UIAction(title: String(localized: "Move"), image: UIImage(systemName: "scissors")) { [weak self] _ in
+                self?.takeSelection(cut: true)
+            },
+            UIAction(title: String(localized: "Compress"), image: UIImage(systemName: "doc.zipper")) { [weak self] _ in
+                guard let self else { return }
+                FileActions(presenter: self, directory: directory).promptCompress(paths)
+            },
+        ]
+        let delete = UIAction(title: FileActions.deleteTitle, image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+            self?.delete(paths)
+        }
+        return UIMenu(title: title, children: FilaMenu.groups(editing, [delete]))
+    }
+
+    func emptyTrash() {
+        guard isTrash, !items.isEmpty, !isLoading else { return }
+        delete(items.map(path(of:)), permanently: true)
+    }
+
     func emptyTrashAction() -> UIAction {
-        UIAction(
+        let disabled = isTrash ? (items.isEmpty || isLoading) : !session.trashHasItems
+        return UIAction(
             title: String(localized: "Empty Trash"),
             image: UIImage(systemName: "trash"),
-            attributes: items.isEmpty || isLoading ? [.destructive, .disabled] : .destructive,
+            attributes: disabled ? [.destructive, .disabled] : .destructive
         ) { [weak self] _ in
             guard let self else { return }
-            // Every entry, hidden ones included: the trash is emptied, not the
-            // view of it. The permanent-delete confirmation names the count.
-            delete(items.map(path(of:)), permanently: true)
+            if isTrash {
+                delete(items.map(path(of:)), permanently: true)
+            } else {
+                fileActions.emptyTrash()
+            }
         }
     }
 
-    /// Put Back is not a job, so nothing tells this list to reload but the
-    /// action itself — which `removalDidEnd` does.
-    func putBack(_ paths: [String]) {
-        fileActions.putBack(paths)
-    }
+    func putBack(_ paths: [String]) { fileActions.putBack(paths) }
 
-    /// Where a symlink actually points, as a path something can be asked for.
-    ///
-    /// A target is whatever string `readlink(2)` gave back: absolute, or
-    /// relative to the directory the link is in — `/etc -> private/etc` is the
-    /// second kind and is the common one. The `..` in a relative target is
-    /// folded away by `standardizedFileURL`, which is lexical and touches no
-    /// file; resolving it for real is `realpath(3)` in the daemon, which runs
-    /// on whatever finally arrives there anyway.
     func originalPath(of node: FileNode) -> String? {
         guard let target = node.link?.target, !target.isEmpty else { return nil }
         let joined = target.hasPrefix("/") ? target : (directory as NSString).appendingPathComponent(target)
         return URL(fileURLWithPath: joined).standardizedFileURL.path
     }
 
-    /// The ellipsis menu, top to bottom: what acts on this folder, then its
-    /// display as two switches, then creating something, then where to go.
-    ///
-    /// "More" used to hold the row actions one level down, and View and Hidden
-    /// Files were two-option submenus of a two-option kind: a menu that is
-    /// opened for a folder should say what can be done with it in its first
-    /// group, and a choice of two belongs in one switch, not a submenu.
-    func browserMenuElements(folderAction: UIMenuElement, selectAction: UIAction) -> [UIMenuElement] {
+    func browserMenuElements(selectAction: UIAction, runningTasks: Int) -> [UIMenuElement] {
+        let creation: [UIMenuElement] = isTrash ? [] : [newMenu()]
         let actions: [UIMenuElement] = [
             selectAction,
-            UIAction(
-                title: String(localized: "Open in New Tab"),
-                image: UIImage(systemName: "plus.square.on.square"),
-            ) { [weak self] _ in
+            favoriteToggleAction(keepsMenuOpen: true),
+            UIAction(title: String(localized: "Open in New Tab"), image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in
                 guard let self else { return }
                 shell?.openInNewTab(directory)
             },
         ]
         var display: [UIMenuElement] = [
             layoutToggleAction(),
+            compactLayoutToggleAction(),
             hiddenFilesToggleAction(),
-            UIMenu(
-                title: String(localized: "Sort By"),
-                image: UIImage(systemName: "arrow.up.arrow.down"),
-                children: sortMenuElements(),
-            ),
+            UIMenu(title: String(localized: "Sort By"), image: UIImage(systemName: "arrow.up.arrow.down"), children: sortMenuElements()),
         ]
-        // Only in a folder that holds a package's three members, which the
-        // listing already in hand answers without asking the daemon: elsewhere
-        // the row would open a submenu whose only answer is an error.
         if (try? DebianPackageBuilder.layout(in: directory, names: items.map(\.name))) != nil {
-            // The folder this menu belongs to is the one that would be packed,
-            // so the entry sits with the folder's own settings, under the sort.
             display.append(fileActions.packDebElement(for: directory, confirm: { $0() }))
         }
-        // Collapsed, the leading bookmark opens the Places page, so this menu
-        // need not offer the same destinations a second time. A wide layout
-        // keeps Go: there the bookmark only brings the column back.
         let narrow = traitCollection.horizontalSizeClass == .compact
-        let navigation: [UIMenuElement] = [
-            narrow ? nil : UIMenu(
-                title: String(localized: "Go"),
-                image: UIImage(systemName: "arrow.right.circle"),
-                children: goMenuElements(),
-            ),
-            ConfigurationBackupController.action(directory: directory, from: self),
-            settingsMenuElement,
-        ].compactMap { $0 }
-        return FilaMenu.groups(actions, display, [folderAction], navigation)
+        let isSandboxed = session.hello?.backend == .local(reach: .container)
+        var tools: [UIMenuElement] = []
+        if !narrow, !isSandboxed {
+            tools.append(UIAction(title: String(localized: "Go to Path…"), image: UIImage(systemName: "arrow.right.circle")) { [weak self] _ in
+                self?.promptGoToPath()
+            })
+        }
+        if runningTasks > 0 {
+            tools.append(UIAction(
+                title: String(localized: "Tasks"),
+                subtitle: String(localized: "\(runningTasks) in progress"),
+                image: UIImage(systemName: "tray.and.arrow.down.fill"),
+            ) { _ in TransfersViewController.presentAsSheet() })
+        }
+        tools.append(ConfigurationBackupController.action(directory: directory, from: self))
+        tools.append(settingsMenuElement)
+        let destructive: [UIMenuElement] = (!isTrash && FileActions.backendHasTrash) ? [emptyTrashAction()] : []
+        return FilaMenu.groups(creation, actions, display, tools, destructive)
     }
 
-    /// The layout the list is in now, named and pictured: "Show as List" while
-    /// it is a list, "Show as Grid" once it is a grid. Tapping flips to the
-    /// other one and the row turns with it, so what it says is always the
-    /// state rather than a promise about the next tap.
     private func layoutToggleAction() -> UIAction {
         let isList = session.layout(for: directory) == .list
         return UIAction(
@@ -183,8 +157,21 @@ extension FileBrowserViewController {
         }
     }
 
-    /// The same shape for hidden files: one switch, wording first, mark on the
-    /// state — it used to be Show/Hide inside a submenu called Hidden Files.
+    private func compactLayoutToggleAction() -> UIAction {
+        let compact = AppPreferences.shared.usesCompactLayout
+        return UIAction(
+            title: String(localized: "Compact Layout"),
+            image: UIImage(systemName: "rectangle.compress.vertical"),
+            attributes: Self.staysOpenWhileToggling,
+            state: compact ? .on : .off
+        ) { [weak self] _ in
+            guard let self else { return }
+            AppPreferences.shared.usesCompactLayout = !compact
+            viewPreferenceChanged(relayout: true)
+            refreshMoreMenu()
+        }
+    }
+
     private func hiddenFilesToggleAction() -> UIAction {
         let shows = session.showsHidden
         return UIAction(
@@ -200,45 +187,37 @@ extension FileBrowserViewController {
         }
     }
 
-    /// A switch that closed the menu would make a person open it again to see
-    /// what it did. iOS 16 knows the attribute; before it, a tap still closes
-    /// the menu and the marks are read on the next opening.
     private static var staysOpenWhileToggling: UIMenuElement.Attributes {
-        if #available(iOS 16.0, *) {
-            return [.keepsMenuPresented]
-        }
+        if #available(iOS 16.0, *) { return [.keepsMenuPresented] }
         return []
     }
 
-    /// A long press on the current breadcrumb: the rows of Go › Places,
-    /// built when the menu opens so the capabilities are current.
-    /// No title: the menu is the places, and a heading over them says nothing
-    /// the rows do not.
+    private func favoriteToggleAction(keepsMenuOpen: Bool = false) -> UIAction {
+        let favorite = session.isFavorite(directory)
+        return UIAction(
+            title: favorite ? String(localized: "Remove from Favorites") : String(localized: "Add to Favorites"),
+            image: UIImage(systemName: favorite ? "star.slash" : "star"),
+            attributes: keepsMenuOpen ? Self.staysOpenWhileToggling : [],
+        ) { [weak self] _ in
+            guard let self else { return }
+            session.toggleFavorite(directory)
+            if keepsMenuOpen { refreshMoreMenu() }
+        }
+    }
+
     func makeCurrentCrumbPlacesMenu() -> UIMenu {
         UIMenu(children: [
             UIDeferredMenuElement.uncached { [weak self] completion in
                 completion(FilaMenu.placeActions(
-                    open: { [weak self] path in self?.open(directory: path) },
-                    openLocation: { [weak self] location in self?.openLocation(location) },
+                    open: { [weak self] in self?.open(directory: $0) },
+                    openLocation: { [weak self] in self?.openLocation($0) },
                 ))
             },
         ])
     }
 
-    private func goMenuElements() -> [UIMenuElement] {
-        FilaMenu.destinations { [weak self] in
-            self?.promptGoToPath()
-        } open: { [weak self] path in
-            self?.open(directory: path)
-        } openLocation: { [weak self] location in
-            self?.openLocation(location)
-        }
-    }
-
-    /// A catalogue or a share replaces the tab's page, as its sidebar row does.
     private func openLocation(_ location: BackendLocation) {
-        guard let screen = SidebarLocation.screen(for: location) else { return }
-        shell?.replace(screen)
+        if let screen = SidebarLocation.screen(for: location) { shell?.replace(screen) }
     }
 
     func sortMenuElements() -> [UIMenuElement] {
@@ -249,10 +228,7 @@ extension FileBrowserViewController {
             .kind: String(localized: "Kind"),
         ]
         let keys = FileSortKey.allCases.map { key in
-            UIAction(
-                title: titles[key] ?? key.rawValue,
-                state: session.sortKey == key ? .on : .off,
-            ) { [weak self] _ in
+            UIAction(title: titles[key] ?? key.rawValue, state: session.sortKey == key ? .on : .off) { [weak self] _ in
                 guard let self else { return }
                 session.setSort(key: key, ascending: session.sortAscending)
                 viewPreferenceChanged(relayout: false)
@@ -268,55 +244,37 @@ extension FileBrowserViewController {
                 viewPreferenceChanged(relayout: false)
             }
         }
+        let foldersFirst = UIAction(
+            title: String(localized: "Keep Folders on Top"),
+            image: UIImage(systemName: "folder"),
+            attributes: Self.staysOpenWhileToggling,
+            state: session.foldersFirst ? .on : .off,
+        ) { [weak self] _ in
+            guard let self else { return }
+            session.setFoldersFirst(!session.foldersFirst)
+            viewPreferenceChanged(relayout: false)
+            refreshMoreMenu()
+        }
         return [
             UIMenu(options: [.displayInline, .singleSelection], children: keys),
             UIMenu(options: [.displayInline, .singleSelection], children: directions),
+            UIMenu(options: .displayInline, children: [foldersFirst]),
         ]
     }
 
     func newMenu() -> UIMenu {
         UIMenu(title: String(localized: "New"), image: UIImage(systemName: "plus"), children: FilaMenu.groups([
-            UIAction(
-                title: String(localized: "Folder"),
-                image: UIImage(systemName: "folder.badge.plus"),
-            ) { [weak self] _ in
-                self?.promptCreate(.directory)
-            },
-            UIAction(
-                title: String(localized: "Text File"),
-                image: UIImage(systemName: "doc.badge.plus"),
-            ) { [weak self] _ in
-                self?.promptCreate(.emptyFile)
-            },
-            UIAction(
-                title: String(localized: "Symbolic Link"),
-                image: UIImage(systemName: "arrowshape.turn.up.right"),
-            ) { [weak self] _ in
-                self?.promptCreateLink()
-            },
+            UIAction(title: String(localized: "Folder"), image: UIImage(systemName: "folder.badge.plus")) { [weak self] _ in self?.promptCreate(.directory) },
+            UIAction(title: String(localized: "Text File"), image: UIImage(systemName: "doc.badge.plus")) { [weak self] _ in self?.promptCreate(.emptyFile) },
+            UIAction(title: String(localized: "Symbolic Link"), image: UIImage(systemName: "arrowshape.turn.up.right")) { [weak self] _ in self?.promptCreateLink() },
         ], [
-            UIAction(
-                title: String(localized: "Import Photos…"),
-                image: UIImage(systemName: "photo.on.rectangle"),
-            ) { [weak self] _ in
-                self?.importPhotos()
-            },
-            UIAction(
-                title: String(localized: "Import Files…"),
-                image: UIImage(systemName: "square.and.arrow.down"),
-            ) { [weak self] _ in
-                self?.importDocuments()
-            },
-            UIAction(
-                title: String(localized: "Download from URL…"),
-                image: UIImage(systemName: "arrow.down.circle"),
-            ) { [weak self] _ in
-                self?.promptDownload()
-            },
+            UIAction(title: String(localized: "Import Photos…"), image: UIImage(systemName: "photo.on.rectangle")) { [weak self] _ in self?.importPhotos() },
+            UIAction(title: String(localized: "Import Files…"), image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in self?.importDocuments() },
+            UIAction(title: String(localized: "Download from URL…"), image: UIImage(systemName: "arrow.down.circle")) { [weak self] _ in self?.promptDownload() },
         ]))
     }
 
-    // MARK: - Operations
+    // MARK: - Operations & Prompts
 
     func takeSelection(cut: Bool) {
         let paths = selectedPaths()
@@ -326,8 +284,6 @@ extension FileBrowserViewController {
     }
 
     func paste(mode: TransferMode) {
-        // Nothing is created in the trash, by any route: a pasted item would
-        // sit there with no origin to put it back to.
         guard !isTrash, !FileClipboard.shared.isEmpty else { return }
         recordDirectoryUse()
         ClipboardPaste.paste(into: .local(directory), mode: mode, from: self)
@@ -342,46 +298,26 @@ extension FileBrowserViewController {
         navigationController?.pushViewController(SearchViewController(root: directory, scope: .folder), animated: true)
     }
 
-    // MARK: - Prompts
-
     func promptCreate(_ template: NodeTemplate) {
         guard !isTrash else { return }
         recordDirectoryUse()
-        let title = template == .directory
-            ? String.LocalizationValue("New Folder")
-            : String.LocalizationValue("New Text File")
-        let initial = template == .directory ? "" : String(localized: "Untitled.txt")
         prompt(
-            title: title,
+            title: template == .directory ? String.LocalizationValue("New Folder") : String.LocalizationValue("New Text File"),
             message: String.LocalizationValue("Enter a name for the new item in this folder."),
-            placeholder: template == .directory
-                ? String.LocalizationValue("Folder name")
-                : String.LocalizationValue("File name"),
-            initial: initial,
+            placeholder: template == .directory ? String.LocalizationValue("Folder name") : String.LocalizationValue("File name"),
+            initial: template == .directory ? "" : String(localized: "Untitled.txt"),
             confirm: String.LocalizationValue("Create"),
         ) { [weak self] name in
             guard let self, !name.isEmpty else { return }
-            guard FileActions.isItemName(name) else { return refuseName(name) }
+            guard FileActions.isItemName(name) else { return FileActions.refuseName(name) }
             let path = path(ofName: name)
             run { try await $0.create(template, at: path) }
         }
     }
 
-    /// The same refusal Rename gives: a typed slash or `..` would create the
-    /// item outside the folder the prompt promised.
-    private func refuseName(_ name: String) {
-        FileActions.refuseName(name)
-    }
-
-    /// The target is picked, not typed: the folder panel in its file-picking
-    /// mode, then one name prompt already filled with the target's own name.
     func promptCreateLink() {
-        let picker = SaveDestinationViewController(
-            picksFiles: true,
-            link: session.link,
-        ) { [weak self] target in
-            guard let self else { return }
-            prompt(
+        let picker = SaveDestinationViewController(picksFiles: true, link: session.link) { [weak self] target in
+            self?.prompt(
                 title: String.LocalizationValue("New Symbolic Link"),
                 message: String.LocalizationValue("Enter a name for the link to the item you chose."),
                 placeholder: String.LocalizationValue("Link name"),
@@ -389,7 +325,7 @@ extension FileBrowserViewController {
                 confirm: String.LocalizationValue("Create"),
             ) { [weak self] name in
                 guard let self, !name.isEmpty else { return }
-                guard FileActions.isItemName(name) else { return refuseName(name) }
+                guard FileActions.isItemName(name) else { return FileActions.refuseName(name) }
                 let path = path(ofName: name)
                 run { try await $0.create(.symbolicLink(target: target.path), at: path) }
             }
@@ -397,11 +333,6 @@ extension FileBrowserViewController {
         presentAsSheet(UINavigationController(rootViewController: picker))
     }
 
-    /// The address goes to `OperationCenter`, which gives it a transfers row
-    /// with a progress bar and a stop button like any other transfer. Only
-    /// `http` and `https` — a `file://` URL would be `URLSession` reading a path
-    /// as `mobile`, which is the one way of reaching the filesystem this app
-    /// does not have.
     func promptDownload() {
         prompt(
             title: String.LocalizationValue("Download from URL"),
@@ -416,27 +347,20 @@ extension FileBrowserViewController {
                 return
             }
             let center = session.operations
-            let operationID = center.download(url, into: directory)
-            // Use the extraction card's delayed presentation and cancellation;
-            // the returned identity also keeps simultaneous downloads separate.
-            OperationCoverViewController.present(.operation(operationID, in: center), from: self)
+            center.download(url, into: directory)
         }
     }
 
-    /// A long press on the navigation bar's title. The title is the app's own —
-    /// `navigationItem.title`, not a view of ours — so the gesture goes on the
-    /// bar and only answers between the leading and trailing controls, which is
-    /// where the title is. Nothing else on the bar is touched by it.
     @objc private func handleTitleLongPress(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began, navigationController?.topViewController === self,
+              session.hello?.backend != .local(reach: .container),
               let bar = gesture.view else { return }
         let point = gesture.location(in: bar)
-        let titleZone = (bar.bounds.width / 4) ..< (bar.bounds.width * 3 / 4)
-        guard titleZone.contains(point.x), !(bar.hitTest(point, with: nil) is UIControl) else { return }
+        guard ((bar.bounds.width / 4) ..< (bar.bounds.width * 3 / 4)).contains(point.x),
+              !(bar.hitTest(point, with: nil) is UIControl) else { return }
         promptGoToPath()
     }
 
-    /// Called once a page has a bar to hang it on.
     func installTitleLongPress() {
         guard titleLongPress == nil, let bar = navigationController?.navigationBar else { return }
         let press = UILongPressGestureRecognizer(target: self, action: #selector(handleTitleLongPress(_:)))
@@ -445,9 +369,7 @@ extension FileBrowserViewController {
     }
 
     func promptGoToPath() {
-        promptForPath(initial: directory) { [weak self] path in
-            self?.open(directory: path)
-        }
+        promptForPath(initial: directory) { [weak self] in self?.open(directory: $0) }
     }
 
     private func prompt(
@@ -458,27 +380,20 @@ extension FileBrowserViewController {
         confirm: String.LocalizationValue,
         handler: @escaping (String) -> Void,
     ) {
-        let alert = AlertInputViewController(
+        present(AlertInputViewController(
             title: title,
             message: message,
             placeholder: placeholder,
             text: initial,
             doneButtonText: confirm,
             onConfirm: handler,
-        ).typingLiterally()
-        present(alert, animated: true)
+        ).typingLiterally(), animated: true)
     }
-
-    // MARK: - Plumbing
 
     private func run(_ body: @escaping (any LocalFileAccess) async throws -> Void) {
         Task { [weak self] in
             guard let self else { return }
-            do {
-                try await session.perform(body)
-            } catch let failure as FilaFailure {
-                self.report(failure)
-            } catch {}
+            do { try await session.perform(body) } catch let failure as FilaFailure { self.report(failure) } catch {}
             reload()
         }
     }

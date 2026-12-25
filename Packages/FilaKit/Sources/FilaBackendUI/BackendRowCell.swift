@@ -3,14 +3,12 @@
     import Then
     import UIKit
 
-    /// A fixed-icon row for a catalogue item: an app, a song. The image owns a
-    /// 30-point square whatever the artwork or the type size, and artwork that
-    /// arrives late lands only if the cell still shows the row it was asked
-    /// for.
     public final class BackendRowCell: UICollectionViewListCell {
         public let iconView = UIImageView()
         private let nameLabel = UILabel()
         private let detailLabel = UILabel()
+        private var leadingInset: Constraint?
+        private var trailingInset: Constraint?
         private var artworkToken = UUID()
 
         override public init(frame: CGRect) {
@@ -19,9 +17,7 @@
         }
 
         @available(*, unavailable)
-        public required init?(coder _: NSCoder) {
-            fatalError("not supported")
-        }
+        public required init?(coder _: NSCoder) { fatalError("not supported") }
 
         override public func prepareForReuse() {
             super.prepareForReuse()
@@ -50,7 +46,7 @@
             }
             let text = UIStackView(arrangedSubviews: [nameLabel, detailLabel]).then {
                 $0.axis = .vertical
-                $0.spacing = 1
+                $0.spacing = 2
                 $0.alignment = .leading
             }
             let row = UIStackView(arrangedSubviews: [iconView, text]).then {
@@ -59,23 +55,24 @@
                 $0.spacing = FilaUI.Spacing.medium
             }
             contentView.addSubview(row)
-            iconView.snp.makeConstraints { make in
-                make.size.equalTo(FilaUI.IconSize.file)
+            iconView.snp.makeConstraints { $0.size.equalTo(FilaUI.IconSize.file) }
+            row.snp.makeConstraints {
+                leadingInset = $0.leading.equalTo(contentView.safeAreaLayoutGuide).offset(FilaUI.Spacing.large).constraint
+                trailingInset = $0.trailing.equalTo(contentView.safeAreaLayoutGuide).offset(-FilaUI.Spacing.small).constraint
+                $0.top.bottom.equalToSuperview().inset(FilaUI.Spacing.small)
             }
-            row.snp.makeConstraints { make in
-                make.edges.equalTo(contentView.layoutMarginsGuide)
-            }
-            separatorLayoutGuide.snp.makeConstraints { make in
-                make.leading.equalTo(nameLabel)
-            }
-            // One element: the whole row is one sentence, and the icon says
-            // nothing the name does not. Without this the label set in
-            // `configure` is never read and the two labels are two stops.
+            separatorLayoutGuide.snp.makeConstraints { $0.leading.equalTo(nameLabel) }
             isAccessibilityElement = true
             accessibilityTraits = .button
         }
 
-        public func configure(name: String, detail: String?, image: UIImage?) {
+        override public func updateConfiguration(using state: UICellConfigurationState) {
+            super.updateConfiguration(using: state)
+            leadingInset?.update(offset: listContentHorizontalInset())
+            trailingInset?.update(offset: -listContentHorizontalInset(adjacentToAccessory: !accessories.isEmpty))
+        }
+
+        public func configure(name: String, detail: String?, image: UIImage?, showsDisclosure: Bool = true) {
             nameLabel.text = name
             detailLabel.text = detail
             detailLabel.isHidden = detail?.isEmpty != false
@@ -84,13 +81,11 @@
             iconView.clipsToBounds = false
             iconView.layer.cornerRadius = 0
             artworkToken = UUID()
-            accessories = [.disclosureIndicator()]
+            accessories = showsDisclosure ? [.disclosureIndicator()] : []
+            setNeedsUpdateConfiguration()
             accessibilityLabel = [name, detail].compactMap(\.self).joined(separator: ", ")
         }
 
-        /// Application artwork for `identifier`: whatever is cached paints now,
-        /// the rest arrives from `artwork` and lands only if the cell still shows
-        /// this row.
         public func showApplicationIcon(_ identifier: String, artwork: any ApplicationArtwork) {
             let token = UUID()
             artworkToken = token
@@ -105,7 +100,6 @@
             }
         }
 
-        /// Square artwork with rounded corners, the way a song's cover is drawn.
         public func showCover(_ image: UIImage?, placeholder: UIImage?) {
             iconView.image = image ?? placeholder
             iconView.contentMode = image == nil ? .scaleAspectFit : .scaleAspectFill

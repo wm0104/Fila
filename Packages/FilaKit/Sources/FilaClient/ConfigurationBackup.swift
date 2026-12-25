@@ -29,20 +29,21 @@ struct ConfigurationBackupNamespace: Codable, Sendable {
     private static let signature = "wiki.qaq.fila.configuration"
     private static let containerKey = "wiki.qaq.fila.local.container"
     private static let generalKeys: Set<String> = [
-        "launchLocation", "usesTrash", "wrapsLines", "highlightsSyntax",
+        "launchLocation", "usesTrash", "usesCompactLayout", "wrapsLines", "highlightsSyntax",
         "redirectsScriptInterpreters", "recordsRecents",
     ]
     private static let localKeys: Set<String> = [
         "favorites", "favoriteNames", "favoritesInstallRoot", "sortKey",
-        "sortAscending", "showsHidden", "layout", "folderLayouts", "presetOrder", "hiddenPresets",
+        "sortAscending", "foldersFirst", "showsHidden", "layout", "folderLayouts", "presetOrder", "hiddenPresets",
     ]
     private static let fileKeys: Set<String> = [
-        "favorites", "favoriteNames", "sortKey", "sortAscending", "showsHidden", "layout", "folderLayouts",
+        "favorites", "favoriteNames", "sortKey", "sortAscending", "foldersFirst", "showsHidden", "layout", "folderLayouts",
     ]
 
     private struct General: Codable, Sendable {
         var launchLocation: String?
         var usesTrash: Bool?
+        var usesCompactLayout: Bool?
         var wrapsLines: Bool?
         var highlightsSyntax: Bool?
         var redirectsScriptInterpreters: Bool?
@@ -56,6 +57,7 @@ struct ConfigurationBackupNamespace: Codable, Sendable {
         var favoritesInstallRoot: String?
         var sortKey: FileSortKey?
         var sortAscending: Bool?
+        var foldersFirst: Bool?
         var showsHidden: Bool?
         var layout: BrowserLayout?
         var folderLayouts: [String: BrowserLayout]?
@@ -78,7 +80,10 @@ struct ConfigurationBackupNamespace: Codable, Sendable {
                 let preferences = try JSONDecoder().decode(LocalFilePreferences.self, from: data)
                 guard let files = record["files"] as? [String: Any] else { throw Failure.invalidFormat }
                 for key in fileKeys { local[key] = files[key] }
-                // A dictionary with ServicePath keys uses Codable's alternating-array form.
+                // Dictionaries with ServicePath keys use Codable's alternating-array form.
+                local["favoriteNames"] = preferences.files.favoriteNames.isEmpty ? nil : Dictionary(
+                    uniqueKeysWithValues: preferences.files.favoriteNames.map { ($0.key.description, $0.value) },
+                )
                 local["folderLayouts"] = Dictionary(uniqueKeysWithValues: preferences.files.folderLayouts.map {
                     ($0.key.description, $0.value.rawValue)
                 })
@@ -104,8 +109,8 @@ struct ConfigurationBackupNamespace: Codable, Sendable {
         try keys(local, allowed: localKeys)
         // JSON booleans and numbers must not be interchangeable through NSNumber bridging.
         for dictionary in [general, local] {
-            for key in ["usesTrash", "wrapsLines", "highlightsSyntax", "redirectsScriptInterpreters",
-                        "recordsRecents", "sortAscending", "showsHidden"] {
+            for key in ["usesTrash", "usesCompactLayout", "wrapsLines", "highlightsSyntax", "redirectsScriptInterpreters",
+                        "recordsRecents", "sortAscending", "foldersFirst", "showsHidden"] {
                 if let value = dictionary[key] {
                     guard let number = value as? NSNumber,
                           CFGetTypeID(number) == CFBooleanGetTypeID() else { throw Failure.invalidFormat }
@@ -159,6 +164,10 @@ struct ConfigurationBackupNamespace: Codable, Sendable {
             let baseline = try Self.object(JSONEncoder().encode(LocalFilePreferences()))
             let defaultFiles = baseline["files"] as! [String: Any]
             for key in Self.fileKeys { files[key] = local[key] ?? defaultFiles[key] }
+            if let names = self.local.favoriteNames {
+                let native = try Dictionary(uniqueKeysWithValues: names.map { (try ServicePath($0.key), $0.value) })
+                files["favoriteNames"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(native))
+            }
             if let layouts = self.local.folderLayouts {
                 let native = try Dictionary(uniqueKeysWithValues: layouts.map { (try ServicePath($0.key), $0.value) })
                 files["folderLayouts"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(native))
