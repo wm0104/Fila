@@ -3,24 +3,22 @@ import SnapKit
 import Then
 import UIKit
 
-/// One song row: cover, title over artist (and album, where there is room),
-/// duration at the trailing edge.
 final class MusicTrackCell: UICollectionViewListCell {
     private var track: MusicLibraryTrack?
     private let coverView = MusicArtworkView()
+    private var leadingInset: Constraint?
+    private var trailingInset: Constraint?
     private let titleLabel = UILabel().then {
         $0.font = .preferredFont(forTextStyle: .headline)
         $0.adjustsFontForContentSizeCategory = true
         $0.lineBreakMode = .byTruncatingTail
     }
-
     private let subtitleLabel = UILabel().then {
         $0.font = .preferredFont(forTextStyle: .footnote)
         $0.textColor = .secondaryLabel
         $0.adjustsFontForContentSizeCategory = true
         $0.lineBreakMode = .byTruncatingTail
     }
-
     private let durationLabel = UILabel().then {
         $0.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedDigitSystemFont(ofSize: 13, weight: .regular))
         $0.textColor = .secondaryLabel
@@ -43,24 +41,26 @@ final class MusicTrackCell: UICollectionViewListCell {
             $0.spacing = FilaUI.Spacing.medium
         }
         contentView.addSubview(row)
-        row.snp.makeConstraints { make in
-            make.edges.equalTo(contentView.layoutMarginsGuide)
+        row.snp.makeConstraints {
+            leadingInset = $0.leading.equalTo(contentView.safeAreaLayoutGuide).offset(FilaUI.Spacing.large).constraint
+            trailingInset = $0.trailing.equalTo(contentView.safeAreaLayoutGuide).offset(-FilaUI.Spacing.small).constraint
+            $0.top.bottom.equalToSuperview().inset(FilaUI.Spacing.small)
         }
-        coverView.snp.makeConstraints { make in
-            make.size.equalTo(FilaUI.minimumTapTarget)
-        }
-        separatorLayoutGuide.snp.makeConstraints { make in
-            make.leading.equalTo(titleLabel)
-        }
+        coverView.snp.makeConstraints { $0.size.equalTo(FilaUI.minimumTapTarget) }
+        separatorLayoutGuide.snp.makeConstraints { $0.leading.equalTo(titleLabel) }
         accessories = [.disclosureIndicator()]
         isAccessibilityElement = true
         accessibilityTraits = .button
     }
 
-    @available(*, unavailable)
-    required init?(coder _: NSCoder) {
-        fatalError("init(coder:) is not used")
+    override func updateConfiguration(using state: UICellConfigurationState) {
+        super.updateConfiguration(using: state)
+        leadingInset?.update(offset: listContentHorizontalInset())
+        trailingInset?.update(offset: -listContentHorizontalInset(adjacentToAccessory: true))
     }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError("init(coder:) is not used") }
 
     override func prepareForReuse() {
         super.prepareForReuse()
@@ -87,18 +87,15 @@ final class MusicTrackCell: UICollectionViewListCell {
         guard let track else { return }
         let parts = bounds.width < 600 ? [track.artist] : [track.artist, track.album]
         let text = parts.filter { !$0.isEmpty }.joined(separator: " · ")
-        if subtitleLabel.text != text {
-            subtitleLabel.text = text
-        }
+        if subtitleLabel.text != text { subtitleLabel.text = text }
         subtitleLabel.isHidden = text.isEmpty
     }
 
     private static func durationText(_ duration: TimeInterval) -> String {
         guard duration.isFinite, duration >= 0, duration < Double(Int.max) else { return "—" }
-        let seconds = Int(duration)
-        if seconds >= 3600 {
-            return String(format: "%lld:%02lld:%02lld", Int64(seconds / 3600), Int64(seconds / 60 % 60), Int64(seconds % 60))
-        }
-        return String(format: "%lld:%02lld", Int64(seconds / 60), Int64(seconds % 60))
+        let s = Int64(duration)
+        return s >= 3600
+            ? String(format: "%lld:%02lld:%02lld", s / 3600, s / 60 % 60, s % 60)
+            : String(format: "%lld:%02lld", s / 60, s % 60)
     }
 }

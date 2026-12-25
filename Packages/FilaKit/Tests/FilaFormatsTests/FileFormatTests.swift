@@ -24,8 +24,6 @@ struct FileFormatTests {
         #expect(FileFormat.detect(name: "state.zqx") == nil)
     }
 
-    /// The system declares `.bin` as MacBinary, an archive. On a device it is
-    /// firmware or a dump, and its archive browser was empty or a failure.
     @Test
     func `A .bin is binary unless its bytes say archive`() {
         #expect(FileFormat.detect(name: "firmware.bin") == .binary)
@@ -38,6 +36,14 @@ struct FileFormatTests {
     func `A NUL byte is what separates a binary from something worth editing`() {
         #expect(FileFormat.detect(head: Data("# Fila\nhello".utf8), name: "unnamed") == .text)
         #expect(FileFormat.detect(head: Data([0x68, 0x00, 0x69]), name: "unnamed") == .binary)
+    }
+
+    @Test(arguments: ["index.html", "page.HTM", "notes.xhtml"])
+    func `HTML opens as a page without overriding a binary signature`(name: String) {
+        #expect(FileFormat.detect(name: name) == .html)
+        #expect(FileFormat.detect(head: Data("<p>Hello</p>".utf8), name: name) == .html)
+        #expect(FileFormat.detect(head: Data("%PDF-1.7".utf8), name: name) == .pdf)
+        #expect(FileFormat.detect(head: Data("<p>Hello</p>".utf8), name: "notes.txt") == .text)
     }
 
     @Test(arguments: ["main.caml", "document.xml", "unnamed", "module.dylib"])
@@ -93,7 +99,6 @@ struct FileFormatTests {
 
     @Test
     func `A document extension over the wrong bytes is detected as the bytes are`() {
-        // A PEM private key and a plain-text README are the usual strangers.
         #expect(FileFormat.detect(head: Data("-----BEGIN PRIVATE KEY-----\n".utf8), name: "server.key") == .text)
         #expect(FileFormat.detect(head: Data("Read me first.\n".utf8), name: "README.doc") == .text)
         #expect(FileFormat.detect(head: Data("%PDF-1.7".utf8), name: "report.docx") == .pdf)
@@ -118,6 +123,17 @@ struct FileFormatTests {
     func `Names outside the document table have no document MIME type`(name: String) {
         #expect(FileFormat.documentMIMEType(name: name) == nil)
         #expect(FileFormat.detect(name: name) != .document)
+    }
+
+    @Test
+    func `CAF is detected by extension or v1 header without catching plain text`() {
+        let cafHead = Data([0x63, 0x61, 0x66, 0x66, 0x00, 0x01, 0x00, 0x00, 0x64, 0x65, 0x73, 0x63])
+        #expect(FileFormat.detect(head: cafHead, name: "renamed.bin") == .audio)
+        #expect(FileFormat.isCoreAudio(head: cafHead, name: "renamed.bin"))
+        #expect(FileFormat.isCoreAudio(head: Data(), name: "voice.CAF"))
+        let plainText = Data("caffeine\n".utf8)
+        #expect(FileFormat.detect(head: plainText, name: "notes.txt") == .text)
+        #expect(!FileFormat.isCoreAudio(head: plainText, name: "notes.txt"))
     }
 
     @Test

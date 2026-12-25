@@ -3,9 +3,6 @@ import SnapKit
 import Then
 import UIKit
 
-/// A find bar. iOS 16 has `UIFindInteraction` and this becomes four lines the
-/// day the deployment target moves; until then it is a text field and two
-/// chevrons.
 final class FindBar: UIView {
     var onFind: ((String, Bool) -> Void)?
     var onTermChange: (() -> Void)?
@@ -35,7 +32,6 @@ final class FindBar: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        // The breadcrumb is hosted by a native toolbar; use that same system material.
         let appearance = UIToolbarAppearance().then { $0.configureWithDefaultBackground() }
         backgroundColor = appearance.backgroundColor ?? .systemBackground
         let background = UIVisualEffectView(effect: appearance.backgroundEffect).then {
@@ -215,7 +211,6 @@ private final class FindInputField: UITextField {
     @available(*, unavailable)
     required init?(coder _: NSCoder) { fatalError("init(coder:) is not used") }
 
-    // Preserve UIKit's rounded-field metrics without its second, clipped background.
     private var nativeMetrics: UITextField {
         reference.font = font
         reference.text = text

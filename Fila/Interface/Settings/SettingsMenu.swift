@@ -47,7 +47,7 @@ enum SettingsMenu {
                         )
                         controller.navigationItem.leftBarButtonItem?.accessibilityLabel = String(localized: "Close")
                     }
-                    top.presentAsFormSheet(navigation)
+                    top.presentAsSheet(navigation)
                 }
             }
         }

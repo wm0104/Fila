@@ -409,9 +409,8 @@ private final class PanelPresentationController: UIPresentationController {
 
     override func presentationTransitionWillBegin() {
         guard let container = containerView else { return }
-        dimmingView.frame = container.bounds
-        dimmingView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         container.insertSubview(dimmingView, at: 0)
+        dimmingView.snp.makeConstraints { $0.edges.equalToSuperview() }
         dimmingView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(dismissPanel)))
 
         presentedViewController.transitionCoordinator?.animate(alongsideTransition: { _ in

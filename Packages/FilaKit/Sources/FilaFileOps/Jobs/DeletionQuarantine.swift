@@ -104,6 +104,10 @@ enum DeletionQuarantine {
     /// Root and this backend's uid are trusted. A sticky writable ancestor
     /// protects a trusted child's name (not an arbitrary other user's child).
     private static func controlledDirectory(_ path: String) throws -> Int32 {
+        guard path.hasPrefix("/"), !path.utf8.contains(0),
+              !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else {
+            throw FilaFailure(errno: EINVAL, path: path)
+        }
         var current = try filaOpenDirectory("/")
         do {
             let components = path.utf8.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) }

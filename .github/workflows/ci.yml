@@ -1,48 +1,25 @@
-# Pushes and pull requests: run the host tests and, beside them, compile,
-# package and verify both compositions, keeping the packages for thirty days.
-# Nothing is published from here: a tag publishes, through `release.yml`, the
-# packages of its commit's run, once that run has passed.
+# Pushes and pull requests: run the host tests and compile, package, and verify
+# ONLY the RootHide (arm64e) .deb and the TrollStore .tipa. On a green push to
+# `main`, publish the GitHub release automatically.
 name: CI
 
 on:
   push:
     branches:
       - main
-      # The branch features are proven on before they reach `main`: a push
-      # there builds the same packages, so an install test needs no merge.
-      - test
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A pull request's new push cancels the run of its old one. A push to main
-# keeps its own run however soon the next one follows, since a tag on that
-# commit publishes what that run built — cancelling it would destroy the
-# artifact the tag needs.
 concurrency:
   group: fila-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
-# The host tests and both compilations run on the `xcode-27` image with Xcode
-# 27.1 selected by name, not the newest Xcode found: the image also carries a
-# 27.2 release candidate, and the packages are built against the iOS 27.1
-# SDK — the SDK from which an iPhone Duo gives the app its whole display and
-# vertical bars. `make compile` refuses an older one (MINIMUM_IPHONEOS_SDK).
-# The host tests use the same toolchain, so the compiler that builds the
-# package for the tests is the one that builds it for the device. The floor
-# audit's runtime comparison runs on `macos-26`, which has the runtimes it needs;
-# see the `floor-audit` job.
 env:
-  # `CURRENT_PROJECT_VERSION` has always been the publishing workflow's run
-  # number, and 0.5.12 shipped build 48 from `release.yml`'s 48th run. This
-  # file is new, so `github.run_number` starts again at 1 and the shipped
-  # build number would go backwards — LaunchServices keeps the record of the
-  # higher one, which is the failure the packaging notes describe as "a plist
-  # change that does not take". The floor carries the counter past the old
-  # workflow's last run. Raise it, never lower it.
-  BUILD_NUMBER_FLOOR: "300"
+  # Raise it, never lower it.
+  BUILD_NUMBER_FLOOR: "1000"
 
 jobs:
   test:
@@ -56,34 +33,24 @@ jobs:
           sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-      - name: Test localization build checks
+      - name: Test localization and repository checks
         run: python3 -m unittest discover -s Scripts/Tests -v
       - name: Run host tests
         run: make harness
-      - name: Test app paged search
+      - name: Run app search host tests
         run: python3 Scripts/test-app-search.py
-      - name: Test app text matching and encoding
+      - name: Run app viewer host tests
         run: python3 Scripts/test-app-viewer.py
-      - name: Test app Debian package information
+      - name: Run app Debian packaging host tests
         run: python3 Scripts/test-app-deb.py
-      - name: Test app job connection lifetimes
-        run: python3 Scripts/test-app-operations.py
+      - name: Run app TrollStore inbox host tests
+        run: python3 Scripts/test-app-trollstore.py
 
-  # The two compositions are two cold builds of the same sources into two
-  # DerivedData directories — neither reuses anything of the other's — so
-  # running them one after the other on one runner cost the sum of both for
-  # no shared work. They are two jobs, and each packages only the wrappers
-  # made from the bundle it built: the heavy bundles never travel between
-  # runners, and no runner archives a product it did not compile.
   compile:
-    name: compile (full composition)
+    name: Compile and package arm64e .deb and .tipa
     runs-on: xcode-27
     timeout-minutes: 120
     steps:
-      # Keyed on the run and the attempt, and named apart from the sandboxed
-      # job's directory: both compositions build Fila.app, and a shared
-      # products directory would let one build's frameworks and receipt be
-      # packaged as the other's.
       - name: Configure build paths
         shell: bash
         run: |
@@ -97,11 +64,6 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
       - name: Install packaging tools
         run: brew install ldid dpkg
-      # No tag reaches a compile any more, so the version is the commit's own,
-      # out of Configuration/Version.xcconfig; only the build number is
-      # pinned, and both compositions pin it to the same run, so the two still
-      # ship one number even though nothing else is shared. `bump-build` does
-      # nothing under CI for exactly this reason.
       - name: Pin the build number to this run
         shell: bash
         run: |
@@ -110,118 +72,50 @@ jobs:
             BUILD="$(( GITHUB_RUN_NUMBER + BUILD_NUMBER_FLOOR ))"
       - name: Compile and check localization
         run: make compile DERIVED_DATA="$DERIVED_DATA"
-      - name: Package and verify both .deb flavours and the .tipa
-        run: make _packages-full DERIVED_DATA="$DERIVED_DATA"
-      # Signing with ldid leaves LC_UUID alone, so these match what ships.
-      - name: Archive dSYMs
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(make --no-print-directory print-version)"
-          cd "$DERIVED_DATA/Build/Products/Release-iphoneos"
-          zip -qry "$GITHUB_WORKSPACE/build/Packages/Fila_${version}_dSYMs.zip" *.dSYM
-      - name: Write exact checksums for what this job built
+      - name: Package and verify arm64e .deb and .tipa only
+        run: make _packages-release DERIVED_DATA="$DERIVED_DATA"
+      - name: Verify exact outputs and write checksums
         shell: bash
         run: |
           set -euo pipefail
           version="$(make --no-print-directory print-version)"
           cd build/Packages
-          shasum -a 256 \
-            "wiki.qaq.fila_${version}_iphoneos-arm64.deb" \
-            "wiki.qaq.fila_${version}_iphoneos-arm64e.deb" \
-            "Fila_${version}.tipa" \
-            "Fila_${version}_dSYMs.zip" > SHA256SUMS.full
-          cat SHA256SUMS.full
-      # Half of the release, kept only long enough to reach the job below:
-      # what a tag downloads is the one merged artifact, and that one is kept
-      # for thirty days.
+          expected_deb="wiki.qaq.fila_${version}_iphoneos-arm64e.deb"
+          expected_tipa="Fila_${version}.tipa"
+          shopt -s nullglob
+          actual=(*)
+          if (( ${#actual[@]} != 2 )) || [[ ! -f "$expected_deb" || ! -f "$expected_tipa" ]]; then
+            echo "::error::Expected only $expected_deb and $expected_tipa in build/Packages."
+            ls -la
+            exit 1
+          fi
+          shasum -a 256 "$expected_deb" "$expected_tipa" > SHA256SUMS
+          cat SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: fila-${{ github.sha }}-full
+          name: fila-${{ github.sha }}-staging
           path: build/Packages/
           if-no-files-found: error
           retention-days: 1
 
-  compile-sandboxed:
-    name: compile (sandboxed composition)
-    runs-on: xcode-27
-    timeout-minutes: 120
-    steps:
-      # The sandboxed composition builds into SANDBOX_DERIVED_DATA, which the
-      # Makefile derives from DERIVED_DATA unless it is given one. It is given
-      # one here, so the path says which composition made what is in it.
-      - name: Configure build paths
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "SANDBOX_DERIVED_DATA=$RUNNER_TEMP/fila-sandboxed-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
-      - name: Select Xcode 27.1
-        run: |
-          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
-      - name: Install packaging tools
-        run: brew install ldid dpkg
-      - name: Pin the build number to this run
-        shell: bash
-        run: |
-          set -euo pipefail
-          make set-version VERSION="$(make --no-print-directory print-version)" \
-            BUILD="$(( GITHUB_RUN_NUMBER + BUILD_NUMBER_FLOOR ))"
-      - name: Compile the sandboxed composition
-        run: make compile-sandboxed SANDBOX_DERIVED_DATA="$SANDBOX_DERIVED_DATA"
-      - name: Package and verify the .ipa
-        run: make _packages-sandboxed SANDBOX_DERIVED_DATA="$SANDBOX_DERIVED_DATA"
-      - name: Archive dSYMs
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(make --no-print-directory print-version)"
-          cd "$SANDBOX_DERIVED_DATA/Build/Products/Release-iphoneos"
-          zip -qry "$GITHUB_WORKSPACE/build/Packages/Fila_${version}_sandboxed_dSYMs.zip" *.dSYM
-      - name: Write exact checksums for what this job built
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(make --no-print-directory print-version)"
-          cd build/Packages
-          shasum -a 256 \
-            "Fila_${version}.ipa" \
-            "Fila_${version}_sandboxed_dSYMs.zip" > SHA256SUMS.sandboxed
-          cat SHA256SUMS.sandboxed
-      - uses: actions/upload-artifact@v4
-        with:
-          name: fila-${{ github.sha }}-sandboxed
-          path: build/Packages/
-          if-no-files-found: error
-          retention-days: 1
-
-  # The packagers' floor audit compares every Swift runtime import with the
-  # oldest iOS simulator runtime that keeps its libraries as files. The
-  # `xcode-27` image has none, and Xcode 27.1 will not download an older one,
-  # so there it checks only its own list of late symbols. This job repeats it
-  # on `macos-26`, whose runtimes have the files, over every image in both
-  # .deb flavours, the .tipa and the .ipa this run packaged; it fails if no
-  # such runtime is there either, and nothing is collected until it passes.
   floor-audit:
     name: Floor audit against an older simulator runtime
-    needs: [compile, compile-sandboxed]
+    needs: [compile]
     runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: fila-${{ github.sha }}-*
-          merge-multiple: true
+          name: fila-${{ github.sha }}-staging
           path: build/Packages/
       - name: Install dpkg
         run: brew install dpkg
-      - name: Audit every packaged image at the floor
+      - name: Audit arm64e .deb and .tipa at the floor
         shell: bash
         run: |
           set -euo pipefail
+          (cd build/Packages && shasum -a 256 -c SHA256SUMS)
           baseline="$(xcrun simctl runtime list -j | python3 -c '
           import json, os, sys
           for runtime in json.load(sys.stdin).values():
@@ -236,57 +130,60 @@ jobs:
           fi
           echo "Baseline runtimes: $(tr '\n' ' ' <<<"$baseline")"
           floor="$(awk -F= '$1 ~ /^[[:space:]]*IPHONEOS_DEPLOYMENT_TARGET[[:space:]]*$/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' Configuration/Base.xcconfig)"
+          version="$(make --no-print-directory print-version)"
+          deb="build/Packages/wiki.qaq.fila_${version}_iphoneos-arm64e.deb"
+          tipa="build/Packages/Fila_${version}.tipa"
           shopt -s nullglob
           debs=(build/Packages/*.deb)
-          archives=(build/Packages/*.ipa build/Packages/*.tipa)
-          if (( ${#debs[@]} != 2 || ${#archives[@]} != 2 )); then
-            echo "::error::Expected both .deb flavours, the .tipa and the .ipa."
-            ls -l build/Packages
+          ipas=(build/Packages/*.ipa)
+          tipas=(build/Packages/*.tipa)
+          if (( ${#debs[@]} != 1 || ${#ipas[@]} != 0 || ${#tipas[@]} != 1 )) || [[ ! -f "$deb" || ! -f "$tipa" ]]; then
+            echo "::error::Expected exactly one arm64e .deb and one .tipa."
+            ls -la build/Packages
             exit 1
           fi
-          for deb in "${debs[@]}"; do
-            unpacked="$RUNNER_TEMP/floor-audit/$(basename "$deb")"
-            mkdir -p "$unpacked"
-            dpkg-deb -x "$deb" "$unpacked"
-            app="$(find "$unpacked" -maxdepth 5 -type d -name Fila.app -print -quit)"
-            daemon="$(find "$unpacked" -maxdepth 6 -type f -path '*/usr/libexec/filad' -print -quit)"
-            helper="$(find "$unpacked" -maxdepth 6 -type f -path '*/usr/libexec/fila-archive' -print -quit)"
-            if [[ -z "$app" || -z "$daemon" || -z "$helper" ]]; then
-              echo "::error::$(basename "$deb") is missing Fila.app, filad or fila-archive."
-              exit 1
-            fi
-            bash Scripts/audit-ios-floor.sh "$floor" "$app" "$daemon" "$helper"
-          done
-          for archive in "${archives[@]}"; do
-            unpacked="$RUNNER_TEMP/floor-audit/$(basename "$archive")"
-            mkdir -p "$unpacked"
-            unzip -q "$archive" -d "$unpacked"
-            bash Scripts/audit-ios-floor.sh "$floor" "$unpacked/Payload/Fila.app"
-          done
+          deb_unpacked="$RUNNER_TEMP/floor-audit/deb"
+          mkdir -p "$deb_unpacked"
+          dpkg-deb -x "$deb" "$deb_unpacked"
+          app="$(find "$deb_unpacked" -maxdepth 5 -type d -name Fila.app -print -quit)"
+          daemon="$(find "$deb_unpacked" -maxdepth 6 -type f -path '*/usr/libexec/filad' -print -quit)"
+          helper="$(find "$deb_unpacked" -maxdepth 6 -type f -path '*/usr/libexec/fila-archive' -print -quit)"
+          if [[ -z "$app" || -z "$daemon" || -z "$helper" ]]; then
+            echo "::error::$(basename "$deb") is missing Fila.app, filad or fila-archive."
+            exit 1
+          fi
+          bash Scripts/audit-ios-floor.sh "$floor" "$app" "$daemon" "$helper"
+          tipa_unpacked="$RUNNER_TEMP/floor-audit/tipa"
+          mkdir -p "$tipa_unpacked"
+          unzip -q "$tipa" -d "$tipa_unpacked"
+          bash Scripts/audit-ios-floor.sh "$floor" "$tipa_unpacked/Payload/Fila.app"
 
-  # One commit, one artifact: a tag names `fila-<sha>` and finds everything
-  # the release carries in it. Two jobs cannot write one artifact, so the two
-  # halves are merged here, and each composition's own list is checked on the
-  # way in — the runner that hashed a wrapper is not the one that uploaded it
-  # to this job.
   packages:
-    name: Collect the run's packages
-    needs: [compile, compile-sandboxed, floor-audit]
+    name: Collect verified arm64e .deb and .tipa
+    needs: [test, compile, floor-audit]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: fila-${{ github.sha }}-*
-          merge-multiple: true
+          name: fila-${{ github.sha }}-staging
           path: build/Packages/
-      - name: Verify both lists and write the one list CI keeps
-        working-directory: build/Packages
+      - name: Verify exact package set and checksums
         shell: bash
         run: |
           set -euo pipefail
-          cat SHA256SUMS.full SHA256SUMS.sandboxed > SHA256SUMS
-          rm SHA256SUMS.full SHA256SUMS.sandboxed
+          version="$(make --no-print-directory print-version)"
+          cd build/Packages
+          expected_deb="wiki.qaq.fila_${version}_iphoneos-arm64e.deb"
+          expected_tipa="Fila_${version}.tipa"
+          shopt -s nullglob
+          actual=(*)
+          if (( ${#actual[@]} != 3 )) || [[ ! -f "$expected_deb" || ! -f "$expected_tipa" || ! -f SHA256SUMS ]]; then
+            echo "::error::Unexpected files in build/Packages."
+            ls -la
+            exit 1
+          fi
           sha256sum --check SHA256SUMS
           cat SHA256SUMS
       - uses: actions/upload-artifact@v4
@@ -295,3 +192,67 @@ jobs:
           path: build/Packages/
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, compile, floor-audit, packages]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: fila-${{ github.sha }}
+          path: build/Packages/
+      - name: Publish arm64e .deb and .tipa release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(make --no-print-directory print-version)"
+          tag="v${version}"
+          (cd build/Packages && sha256sum --check SHA256SUMS)
+          notes="$RUNNER_TEMP/fila-release.md"
+          if [ -f "Documentation/Releases/$version.md" ]; then
+            cp "Documentation/Releases/$version.md" "$notes"
+          else
+            prev_tag="$(git describe --tags --abbrev=0 "${GITHUB_SHA}^" 2>/dev/null || true)"
+            if [ -n "$prev_tag" ]; then
+              changes="$(git log --no-merges --pretty=format:'- %s (%h)' "${prev_tag}..${GITHUB_SHA}")"
+              heading="## Changes since \`$prev_tag\`"
+            else
+              changes="$(git log -n 20 --no-merges --pretty=format:'- %s (%h)' "${GITHUB_SHA}")"
+              heading="## Changes"
+            fi
+            {
+              echo "Fila $version — RootHide (\`arm64e\`) \`.deb\` 与 TrollStore \`.tipa\`。"
+              echo
+              if [ -n "$changes" ]; then
+                echo "$heading"
+                echo
+                echo "$changes"
+                echo
+              fi
+              echo "SHA-256 校验和见 \`SHA256SUMS\`。"
+            } > "$notes"
+          fi
+          files=(
+            "build/Packages/wiki.qaq.fila_${version}_iphoneos-arm64e.deb"
+            "build/Packages/Fila_${version}.tipa"
+            "build/Packages/SHA256SUMS"
+          )
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" --clobber "${files[@]}"
+            gh release edit "$tag" --notes-file "$notes"
+          elif git rev-parse -q --verify "refs/tags/$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --verify-tag \
+              --title "Fila $version" --notes-file "$notes" "${files[@]}"
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" \
+              --title "Fila $version" --notes-file "$notes" "${files[@]}"
+          fi

@@ -155,13 +155,15 @@ struct ConfigurationBackupTests {
             defaults.set(["/etc", "/var/mobile"], forKey: "favorites")
             defaults.set(["/etc": "System"], forKey: "favoriteNames")
             defaults.set("/etc", forKey: "launchLocation")
+            defaults.set(true, forKey: "usesCompactLayout")
+            defaults.set(false, forKey: "foldersFirst")
             var original = try LocalFilePreferences(
                 files: FileBackendPreferences(
                     favorites: [ServicePath("Documents"), ServicePath.root],
-                    favoriteNames: ["Documents": "My documents", "": "Container"],
+                    favoriteNames: [ServicePath("Documents"): "My documents", ServicePath.root: "Container"],
                     recents: [.init(path: ServicePath("source-history-marker"), visited: nil)],
                     lastDirectory: ServicePath("source-last-marker"),
-                    sortKey: .size, sortAscending: false, showsHidden: true,
+                    sortKey: .size, sortAscending: false, foldersFirst: false, showsHidden: true,
                     layout: .grid, folderLayouts: [ServicePath("Documents"): .list]
                 ), presetOrder: [.inbox, .root], hiddenPresets: [.music]
             )
@@ -179,7 +181,8 @@ struct ConfigurationBackupTests {
             original.files.lastDirectory = try ServicePath("target-last")
             var current = original
             current.files.favorites = []
-            current.files.favoriteNames = nil
+            current.files.favoriteNames = [:]
+            current.files.foldersFirst = true
             current.files.layout = .list
             current.files.folderLayouts = [:]
             try UserDefaultsStorage<LocalFilePreferences>(defaults: defaults, key: containerKey).save(current)
@@ -187,10 +190,14 @@ struct ConfigurationBackupTests {
             record["futureForeignField"] = "keep"
             defaults.set(try JSONSerialization.data(withJSONObject: record), forKey: containerKey)
             defaults.set(["/other"], forKey: "favorites")
+            defaults.set(false, forKey: "usesCompactLayout")
+            defaults.set(true, forKey: "foldersFirst")
             try ConfigurationBackup.decode(data).restore(defaults: defaults, domainName: domain)
             let restored = try UserDefaultsStorage<LocalFilePreferences>(defaults: defaults, key: containerKey).load()
             #expect(restored == original)
             #expect(defaults.stringArray(forKey: "favorites") == ["/etc", "/var/mobile"])
+            #expect(defaults.bool(forKey: "usesCompactLayout") == true)
+            #expect(defaults.bool(forKey: "foldersFirst") == false)
             let saved = try #require(JSONSerialization.jsonObject(with: defaults.data(forKey: containerKey)!) as? [String: Any])
             #expect(saved["futureForeignField"] as? String == "keep")
             #expect(try ConfigurationBackup.capture(defaults: defaults) == data)
@@ -256,10 +263,10 @@ struct ConfigurationBackupTests {
             let backup = try ConfigurationBackup.decode(ConfigurationBackup.capture(defaults: defaults))
             let current = try LocalFilePreferences(
                 files: FileBackendPreferences(
-                    favorites: [ServicePath("Documents")], favoriteNames: ["Documents": "Mine"],
+                    favorites: [ServicePath("Documents")], favoriteNames: [ServicePath("Documents"): "Mine"],
                     recents: [.init(path: ServicePath("keep-history"), visited: nil)],
                     lastDirectory: ServicePath("keep-last"), sortKey: .size, sortAscending: false,
-                    showsHidden: true, layout: .grid, folderLayouts: [ServicePath.root: .grid]
+                    foldersFirst: false, showsHidden: true, layout: .grid, folderLayouts: [ServicePath.root: .grid]
                 ), presetOrder: [.trash], hiddenPresets: [.root]
             )
             try UserDefaultsStorage<LocalFilePreferences>(defaults: defaults, key: containerKey).save(current)
