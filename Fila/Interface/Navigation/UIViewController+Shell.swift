@@ -1,3 +1,4 @@
+import FilaClient
 import FilaProtocol
 import Then
 import UIKit
@@ -36,16 +37,26 @@ extension UIViewController {
     }
 
     func openFile(at path: String, session: FileSession, gallery: ImageGallery? = nil) async {
+        let navigation = navigationController ?? shell?.content.navigation
+        let source = navigation?.topViewController
         do {
             let details = try await session.perform(retryOnDisconnect: true) { try await $0.details(of: path) }
+            guard !Task.isCancelled, let navigation, navigation.topViewController === source else { return }
             if details.node.isNavigable { session.noteVisit(directory: path) }
             await openFile(details, session: session, gallery: gallery)
         } catch let failure as FilaFailure {
+            guard !Task.isCancelled, let navigation, navigation.topViewController === source else { return }
             TopPresenter.whenReady(from: self) { $0.report(failure) }
         } catch {}
     }
 
     func openFile(_ details: FileDetails, session: FileSession, gallery: ImageGallery? = nil) async {
+        if details.node.kind == .regular,
+           (details.path as NSString).pathExtension.lowercased() == ConfigurationBackup.fileExtension
+        {
+            ConfigurationBackupController.restore(path: details.path, from: self)
+            return
+        }
         let shell = shell
         let navigation = navigationController ?? shell?.content.navigation
         let source = navigation?.topViewController

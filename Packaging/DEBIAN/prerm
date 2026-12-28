@@ -23,6 +23,10 @@ if [ "${1:-}" = remove ] || [ "${1:-}" = deconfigure ]; then
         "$icli" svc remove "$label" >/dev/null 2>&1 || true
         # Returns when the daemon has exited, before dpkg deletes its files.
         (cd "$launch_daemons" && "$icli" svc bootout "$label.plist") >/dev/null 2>&1 || true
+    elif launchctl="$(find_tool launchctl)"; then
+        "$launchctl" bootout "system/$label" 2>/dev/null || true
+        "$launchctl" bootout "user/501/$label" 2>/dev/null || true
+        "$launchctl" bootout "gui/501/$label" 2>/dev/null || true
     fi
 fi
 

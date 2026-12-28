@@ -45,9 +45,12 @@ extension FileBrowserViewController {
         if node.isNavigable { return open(directory: path(of: node)) }
         recordDirectoryUse()
         let rows = visible, directory = directory
+        let path = path(of: node)
+        let navigation = navigationController
         Task {
             let gallery = await ImageGallery.collect(rows, in: directory, around: node.name)
-            await openFile(at: path(of: node), session: session, gallery: gallery)
+            guard !Task.isCancelled, let navigation, navigation.topViewController === self else { return }
+            await openFile(at: path, session: session, gallery: gallery)
         }
     }
 }

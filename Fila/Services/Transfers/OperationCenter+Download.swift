@@ -7,21 +7,36 @@ extension OperationCenter {
     @discardableResult
     func download(_ url: URL, into directory: String) -> UUID {
         let name = URLDownload.suggestedName(for: url)
-        return run(kind: .download, title: Kind.download.runningTitle, subtitle: name + " → " + directory, affected: [directory]) { report in
-            let staging = try await FileSession.shared.makeTemporaryDirectory()
-            defer { try? FileManager.default.removeItem(at: staging) }
+        return run(
+            kind: .download,
+            title: Kind.download.runningTitle,
+            subtitle: name + " → " + directory,
+            affected: [directory],
+            feedback: .successOnly,
+        ) { report in
+            do {
+                let staging = try await FileSession.shared.makeTemporaryDirectory()
+                defer { try? FileManager.default.removeItem(at: staging) }
 
-            let file = try await URLDownload.fetch(url, into: staging) { progress in
-                let update = JobProgress(
-                    bytesDone: progress.received,
-                    bytesTotal: max(0, progress.total),
-                    itemsDone: 0,
-                    itemsTotal: 0,
-                    currentPath: progress.name,
-                )
-                Task { @MainActor in report(update) }
+                let file = try await URLDownload.fetch(url, into: staging) { progress in
+                    let update = JobProgress(
+                        bytesDone: progress.received,
+                        bytesTotal: max(0, progress.total),
+                        itemsDone: 0,
+                        itemsTotal: 0,
+                        currentPath: progress.name,
+                    )
+                    Task { @MainActor in report(update) }
+                }
+                try await Self.place(file, into: directory)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if (error as? FilaFailure)?.code != .cancelled {
+                    FeedbackAlert.show(String(localized: "Operation Failed"), message: FailureMessage.text(for: error))
+                }
+                throw error
             }
-            try await Self.place(file, into: directory)
         }
     }
 

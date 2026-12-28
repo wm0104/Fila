@@ -47,32 +47,71 @@ done
 # and its errors are no longer silenced.
 label=wiki.qaq.filad
 launch_daemons="@PREFIX@/Library/LaunchDaemons"
+launch_plist="$launch_daemons/$label.plist"
 
-# Replaces whatever instance launchd holds with the one just unpacked, through
-# icli. launchctl, which loads it at a jailbreak and did for earlier versions,
-# puts the job in the system domain or the foreground user's: `svc remove`
-# takes the label out of one of them a call, and one not loaded is no error.
-# `svc bootout` returns once the old process is gone and `svc load` once
-# launchd lists the new job, and either fails when that does not happen, so
-# nothing is probed here.
-# icli reads the kernel's paths, which are not the ones roothide shows this
-# shell. The plist therefore goes by name, from the directory it is in.
-load_daemon() {
-    icli="$(find_tool icli)" || {
-        failure="icli is not installed"
-        return 1
-    }
-    attempt=1
-    while :; do
-        "$icli" svc remove "$label" >/dev/null 2>&1 || true
-        "$icli" svc remove "$label" >/dev/null 2>&1 || true
-        failure="$(cd "$launch_daemons" && "$icli" svc bootout --human "$label.plist" 2>&1)" &&
-            failure="$(cd "$launch_daemons" && "$icli" svc load --human --enable "$label.plist" 2>&1)" &&
+# Whether launchd holds the daemon in any domain it can land in (launchctl fallback).
+loaded() {
+    for domain in system user/501 gui/501; do
+        if "$launchctl" print "$domain/$label" >/dev/null 2>&1; then
             return 0
-        [ "$attempt" -lt 3 ] || return 1
-        attempt=$((attempt + 1))
-        sleep 1 2>/dev/null || true
+        fi
     done
+    return 1
+}
+
+# Replaces whatever instance launchd holds with the one just unpacked.
+# Prefers icli when available (required on newer jailbreaks such as iOS 27.3),
+# and falls back to launchctl on jailbreaks that do not install icli.
+load_daemon() {
+    if icli="$(find_tool icli)"; then
+        attempt=1
+        while :; do
+            "$icli" svc remove "$label" >/dev/null 2>&1 || true
+            "$icli" svc remove "$label" >/dev/null 2>&1 || true
+            failure="$(cd "$launch_daemons" && "$icli" svc bootout --human "$label.plist" 2>&1)" &&
+                failure="$(cd "$launch_daemons" && "$icli" svc load --human --enable "$label.plist" 2>&1)" &&
+                return 0
+            [ "$attempt" -lt 3 ] || return 1
+            attempt=$((attempt + 1))
+            sleep 1 2>/dev/null || true
+        done
+    fi
+
+    if launchctl="$(find_tool launchctl)"; then
+        "$launchctl" bootout "system/$label" 2>/dev/null || true
+        "$launchctl" bootout "user/501/$label" 2>/dev/null || true
+        "$launchctl" bootout "gui/501/$label" 2>/dev/null || true
+        "$launchctl" enable "system/$label" 2>/dev/null || true
+        waited=0
+        while loaded && [ "$waited" -lt 15 ]; do
+            waited=$((waited + 1))
+            sleep 1 2>/dev/null || true
+        done
+        if loaded; then
+            old_instance=present
+        else
+            old_instance=gone
+        fi
+        attempt=1
+        while ! failure="$("$launchctl" bootstrap system "$launch_plist" 2>&1 >/dev/null)"; do
+            if [ "$old_instance" = gone ] && loaded; then
+                return 0
+            fi
+            if [ "$attempt" -ge 15 ]; then
+                if loaded; then
+                    return 0
+                fi
+                failure="${failure:-launchctl gave no reason} (try: launchctl bootstrap system $launch_plist)"
+                return 1
+            fi
+            attempt=$((attempt + 1))
+            sleep 1 2>/dev/null || true
+        done
+        return 0
+    fi
+
+    failure="neither icli nor launchctl is installed"
+    return 1
 }
 
 # Nothing loads the daemon again until the next jailbreak, and until then the

@@ -20,7 +20,7 @@ final class GeneralSettingsViewController: UITableViewController {
         return result
     }
 
-    private static func offeredPresets() -> [LocalPreset] {
+    static func offeredPresets() -> [LocalPreset] {
         let local = FileSession.shared.local
         return local.orderedPresets.filter {
             switch $0 {
@@ -114,7 +114,7 @@ final class GeneralSettingsViewController: UITableViewController {
         switch section {
         case .presets:
             let preset = presets[indexPath.row]
-            title = name(of: preset)
+            title = Self.name(of: preset)
             enabled = session.local.isPresetEnabled(preset)
             update = { [session] on in
                 do { try session.local.setPreset(preset, enabled: on) }
@@ -218,7 +218,7 @@ final class GeneralSettingsViewController: UITableViewController {
         return cell
     }
 
-    private static func name(of location: LaunchLocation) -> String {
+    static func name(of location: LaunchLocation) -> String {
         switch location {
         case .root: String(localized: "Root")
         case .home: String(localized: "Home")
@@ -250,7 +250,7 @@ final class GeneralSettingsViewController: UITableViewController {
         catch { FilaLog.error("preset order not saved: \(error)") }
     }
 
-    private func name(of preset: LocalPreset) -> String {
+    static func name(of preset: LocalPreset) -> String {
         switch preset {
         case .root:
             FileSession.shared.hello?.backend == .local(reach: .container)

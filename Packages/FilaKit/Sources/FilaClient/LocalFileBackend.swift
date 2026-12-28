@@ -144,6 +144,22 @@ public class LocalFileBackend: FileBackend {
         }
     }
 
+    public func renameFavorite(_ path: ServicePath, to name: String?) {
+        do { try setFavoriteName(name, for: path) }
+        catch { FilaLog.error("favourite name not saved: \(error)") }
+    }
+
+    public func setFavoriteOrder(_ paths: [ServicePath]) {
+        let current = favorites
+        guard paths.count == current.count, Set(paths) == Set(current) else {
+            FilaLog.error("favourite order ignored: \(paths.count) paths for \(current.count) favourites")
+            return
+        }
+        guard paths != current else { return }
+        do { try update { $0.files.favorites = paths } }
+        catch { FilaLog.error("favourite order not saved: \(error)") }
+    }
+
     public func setFavorite(_ path: ServicePath, included: Bool) throws {
         var list = favorites
         if included {

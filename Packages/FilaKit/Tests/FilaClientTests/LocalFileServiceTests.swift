@@ -128,6 +128,7 @@ func exists(_ path: String) -> Bool {
     return lstat(path, &found) == 0
 }
 
+@MainActor
 func eventually(within seconds: Double = 10, _ condition: () -> Bool) async -> Bool {
     let deadline = Date().addingTimeInterval(seconds)
     while Date() < deadline {

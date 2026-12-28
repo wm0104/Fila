@@ -14,6 +14,7 @@ enum FailureMessage {
         case let write as WriteFailure: message(for: write)
         case let download as URLDownload.Failure: message(for: download)
         case let connection as any ConnectivityFailure where connection.isConnectivityFailure && NetworkReachability.shared.isDenied: networkDenied
+        case let failure as URLError: message(for: failure)
         default: error.localizedDescription
         }
     }
@@ -28,6 +29,28 @@ enum FailureMessage {
         case let .httpStatus(status): String(localized: "The server answered with an error (HTTP \(status)). Check the link and try again.")
         case .noBody: String(localized: "The server sent nothing to download. Check the link and try again.")
         case .networkDenied: networkDenied
+        }
+    }
+
+    private static func message(for failure: URLError) -> String {
+        // Never include the failing URL: signed links can contain credentials.
+        switch failure.code {
+        case .badURL, .unsupportedURL:
+            String(localized: "Enter a complete http:// or https:// URL with one scheme and a server name.")
+        case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff:
+            String(localized: "The network is unavailable or access is restricted. Check your connection and Fila's cellular data access in Settings, then try again.")
+        case .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost:
+            String(localized: "The server could not be reached. Check the server address and your connection, then try again.")
+        case .timedOut:
+            String(localized: "The download timed out. Check your connection and try again.")
+        case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+             .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+             .clientCertificateRejected, .clientCertificateRequired, .appTransportSecurityRequiresSecureConnection:
+            String(localized: "A secure connection could not be established. Check the server's HTTPS address and certificate.")
+        case .cancelled:
+            String(localized: "Cancelled.")
+        default:
+            String(format: String(localized: "The network request failed (error %ld). Try again."), failure.code.rawValue)
         }
     }
 

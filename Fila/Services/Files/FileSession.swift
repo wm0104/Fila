@@ -23,6 +23,7 @@ final class FileSession {
     private let temporaryIdentifier = UUID().uuidString
     private var temporaryPreparation: Task<URL, Error>?
     private var temporaryWorkspace: URL?
+    private(set) var activeStagingCount = 0
 
     private init() {
         let registry = BackendComposition.registry
@@ -231,6 +232,8 @@ final class FileSession {
     }
 
     func stage(_ path: String) async throws -> URL {
+        activeStagingCount += 1
+        defer { activeStagingCount -= 1 }
         let directory = try await makeTemporaryDirectory()
         let target = directory.appendingPathComponent(URL(fileURLWithPath: path).lastPathComponent)
         do {
@@ -284,6 +287,15 @@ final class FileSession {
             record("favorite name") { try local.setFavoriteName(name, for: location) }
             NotificationCenter.default.post(name: .filaPreferencesChanged, object: nil)
         }
+    }
+
+    func renameFavorite(_ path: String, to name: String?) {
+        setFavoriteName(name, for: path)
+    }
+
+    func setFavoriteOrder(_ paths: [String]) {
+        local.setFavoriteOrder(paths.compactMap(local.servicePath(forAbsolute:)))
+        NotificationCenter.default.post(name: .filaPreferencesChanged, object: nil)
     }
 
     func toggleFavorite(_ path: String) {

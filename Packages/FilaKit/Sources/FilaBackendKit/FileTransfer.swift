@@ -386,14 +386,21 @@ private final class Run {
             close(descriptor)
             if let stagingFile { unlink(stagingFile.path) }
         }
+        var actual = stat()
+        guard fstat(descriptor, &actual) == 0 else {
+            throw StagingFailure(code: errno, path: source.description)
+        }
+        guard actual.st_mode & S_IFMT == S_IFREG, actual.st_size >= 0 else {
+            throw StagingFailure(code: EINVAL, path: source.description)
+        }
         // A staged file bound for this device was already counted while it downloaded.
         let countsWrite = stagingFile == nil || relays
         let count = meter.legCounter()
-        try await request.destination.service.writeFile(from: descriptor, size: size, to: target, policy: request.policy) {
+        try await request.destination.service.writeFile(from: descriptor, size: Int64(actual.st_size), to: target, policy: request.policy) {
             if countsWrite { count($0) }
         }
         let published = try await request.destination.service.details(target)
-        guard let found = published.size, found != size else { return size }
+        guard let found = published.size, found != Int64(actual.st_size) else { return Int64(actual.st_size) }
         let current = try? await request.source.service.details(source)
         // A followed link reports its own size, not its file's.
         guard let current, isCarried(current.kind), current.size == found || current.kind != .file else {

@@ -8,17 +8,21 @@ final class JobTally {
     let job: FileJob
     private(set) var failure: FilaFailure?
     var clonesInPlace = false
+    /// A delete's private location is not the path the user selected.
+    var removalPath: (staged: String, original: String)?
 
     private let report: (JobProgress) -> Void
+    private let note: (String) -> Void
     private var completedBytes: Int64 = 0
     private var currentFileBytes: Int64 = 0
     private var itemsDone: Int64 = 0
     private var currentPath = ""
     private var lastReport = DispatchTime(uptimeNanoseconds: 1)
 
-    init(job: FileJob, report: @escaping (JobProgress) -> Void) {
+    init(job: FileJob, report: @escaping (JobProgress) -> Void, note: @escaping (String) -> Void = { _ in }) {
         self.job = job
         self.report = report
+        self.note = note
     }
 
     func beginItem(_ path: String) {
@@ -41,11 +45,26 @@ final class JobTally {
 
     func flush() { emit(throttled: false) }
 
-    func recordCopyFailure(source: String?, destination: String?) {
+    func recordCopyFailure(source: String?, destination: String?, code: Int32? = nil, phase: String = "copyfile") {
+        let saved = Darwin.errno
+        defer { Darwin.errno = saved }
         guard failure == nil else { return }
-        let code = Darwin.errno
-        let errno = code == 0 ? EIO : code
-        failure = FilaFailure(errno: errno, path: filaCopyFailurePath(errno, source: source, destination: destination))
+        let captured = code ?? saved
+        let error = captured == 0 ? EIO : captured
+        failure = FilaFailure(errno: error, path: filaCopyFailurePath(error, source: source, destination: destination))
+        noteCopyFailure(source: source, destination: destination, code: error, phase: phase)
+    }
+
+    /// Diagnostics never decide whether a copy continues or which error wins.
+    func noteCopyFailure(source: String?, destination: String?, code: Int32, phase: String) {
+        let saved = Darwin.errno
+        defer { Darwin.errno = saved }
+        func display(_ path: String?) -> String {
+            String((path ?? "-").unicodeScalars.prefix(1024).map { scalar in
+                CharacterSet.controlCharacters.contains(scalar) ? "\u{FFFD}" : String(scalar)
+            }.joined())
+        }
+        note("copy failure phase=\(phase) errno=\(code) uid=\(getuid()) euid=\(geteuid()) gid=\(getgid()) egid=\(getegid()) source=\(display(source)) destination=\(display(destination))")
     }
 
     func recordFailure(_ failure: FilaFailure) {
@@ -81,16 +100,26 @@ func filaCopyFailurePath(_ code: Int32, source: String?, destination: String?) -
 }
 
 let filaCopyProgress: copyfile_callback_t = { what, stage, state, source, destination, context in
+    let callbackErrno = Darwin.errno
     guard let context else { return COPYFILE_CONTINUE }
     let tally = Unmanaged<JobTally>.fromOpaque(context).takeUnretainedValue()
     if tally.job.isCancelled { return COPYFILE_QUIT }
 
     // Abort on errors so a partial copy is never reported as success.
     if stage == COPYFILE_ERR || what == COPYFILE_RECURSE_ERROR {
+        var sourceFD: Int32 = -1
+        var destinationFD: Int32 = -1
+        if let state {
+            _ = copyfile_state_get(state, UInt32(COPYFILE_STATE_SRC_FD), &sourceFD)
+            _ = copyfile_state_get(state, UInt32(COPYFILE_STATE_DST_FD), &destinationFD)
+        }
         tally.recordCopyFailure(
             source: source.map { String(cString: $0) },
             destination: destination.map { String(cString: $0) },
+            code: callbackErrno,
+            phase: "callback what=\(what) stage=\(stage) sourceFD=\(sourceFD) destinationFD=\(destinationFD)",
         )
+        Darwin.errno = callbackErrno
         return COPYFILE_QUIT
     }
 
@@ -185,7 +214,9 @@ let filaRemoveProgress: removefile_callback_t = { _, path, context in
     guard let context else { return Int32(REMOVEFILE_PROCEED) }
     let tally = Unmanaged<JobTally>.fromOpaque(context).takeUnretainedValue()
     if tally.job.isCancelled { return Int32(REMOVEFILE_STOP) }
-    tally.beginItem(path.map { String(cString: $0) } ?? "")
+    let actual = path.map { String(cString: $0) } ?? ""
+    let displayed = tally.removalPath.map { filaReplacingPrefix($0.staged, with: $0.original, in: actual) } ?? actual
+    tally.beginItem(displayed)
     tally.finishedItem()
     return Int32(REMOVEFILE_PROCEED)
 }

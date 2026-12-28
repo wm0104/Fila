@@ -2,10 +2,24 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>FilaVersion</key>
+	<string>$(MARKETING_VERSION)$(FILA_VERSION_SUFFIX)</string>
 	<key>CFBundleAllowMixedLocalizations</key>
 	<true/>
 	<key>CFBundleDocumentTypes</key>
 	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Fila Configuration Backup</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>wiki.qaq.fila.configuration-backup</string>
+			</array>
+		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
 			<string>Any File</string>
@@ -19,6 +33,28 @@
 				<string>public.data</string>
 				<string>public.content</string>
 			</array>
+		</dict>
+	</array>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>wiki.qaq.fila.configuration-backup</string>
+			<key>UTTypeDescription</key>
+			<string>Fila Configuration Backup</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>filaconfig</string>
+				</array>
+				<key>public.mime-type</key>
+				<string>application/vnd.fila.configuration+json</string>
+			</dict>
 		</dict>
 	</array>
 	<key>CFBundleURLTypes</key>

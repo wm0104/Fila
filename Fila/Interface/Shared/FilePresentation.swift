@@ -60,7 +60,7 @@ enum FilePresentation {
         case .audio: "audio"
         case .video: "video"
         case .pdf: "pdf"
-        case .text, .document: "text"
+        case .html, .text, .document: "text"
         case .sqlite, .binary, nil: "document"
         }
     }

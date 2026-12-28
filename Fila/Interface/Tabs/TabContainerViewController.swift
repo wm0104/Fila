@@ -6,7 +6,7 @@ import UIKit
 
 final class TabContainerViewController: UIViewController {
     private struct Content {
-        let navigation: UINavigationController
+        let navigation: TabNavigationController
         var preview: UIImage?
     }
 
@@ -39,6 +39,7 @@ final class TabContainerViewController: UIViewController {
     deinit { connectionTask?.cancel() }
 
     var navigation: UINavigationController? { installedTabID.flatMap { tabs[$0]?.navigation } }
+    var retainedNavigations: [UINavigationController] { tabs.values.map(\.navigation) }
     var visibleTop: UIViewController? { (displayed as? UINavigationController)?.topViewController }
     var isShowingOverview: Bool { overview(in: displayed) != nil }
 
@@ -189,14 +190,16 @@ final class TabContainerViewController: UIViewController {
     }
 
     func confirmClosingTab(_ id: UUID, confirmed: @escaping () -> Void) {
-        guard let navigation = tabs[id]?.navigation,
-              let viewer = navigation.viewControllers.compactMap({ $0 as? ViewerContainerViewController }).last,
+        guard let navigation = tabs[id]?.navigation else { confirmed(); return }
+        guard !navigation.refusesRemoving(navigation.viewControllers) else { return }
+        guard let viewer = navigation.viewControllers.compactMap({ $0 as? ViewerContainerViewController }).last,
               let confirm = viewer.confirmReplacement else { return confirmed() }
         let source = navigation.topViewController
+        let wasOverview = isShowingOverview
         confirm({ [weak self] in self?.shell?.selectTab(id) }, { [weak self, weak navigation, weak source] in
             guard let self, let navigation, let source,
                   tabs[id]?.navigation === navigation, navigation.topViewController === source else { return }
-            showTabSwitcher()
+            if wasOverview { showTabSwitcher() }
             confirmed()
         })
     }
@@ -226,7 +229,7 @@ final class TabContainerViewController: UIViewController {
         }
     }
 
-    private func showTab(_ id: UUID, makeNavigation: () -> UINavigationController) {
+    private func showTab(_ id: UUID, makeNavigation: () -> TabNavigationController) {
         if installedTabID != id { capturePreview() }
         if tabs[id] == nil {
             let navigation = makeNavigation()

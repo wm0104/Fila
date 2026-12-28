@@ -14,6 +14,28 @@ struct TextEncoding: Equatable {
         text.data(using: encoding).map { byteOrderMark + $0 }
     }
 
+    func byteCount(_ text: String) -> Int? {
+        guard text.canBeConverted(to: encoding) else { return nil }
+        return byteOrderMark.count + text.lengthOfBytes(using: encoding)
+    }
+
+    static func exactlyEqual(_ lhs: String, _ rhs: String) -> Bool {
+        lhs.utf8.elementsEqual(rhs.utf8)
+    }
+
+    /// Preserve CRLF even when an edit inserted a bare LF.
+    static func restoringCRLF(_ text: String) -> String {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(text.utf8.count)
+        var previous: UInt8 = 0
+        for byte in text.utf8 {
+            if byte == 10, previous != 13 { bytes.append(13) }
+            bytes.append(byte)
+            previous = byte
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
     // UTF-32 before UTF-16 because FF FE 00 00 starts both.
     private static let marks: [(bytes: [UInt8], encoding: String.Encoding)] = [
         ([0xFF, 0xFE, 0x00, 0x00], .utf32LittleEndian),

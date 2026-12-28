@@ -111,6 +111,10 @@ public final class ApplicationBackend: Backend, ApplicationCapability {
         return outcome
     }
 
+    public func openInTrollStore(packageAt url: URL) async -> TrollStoreHandoffOutcome {
+        await ApplicationCatalog.openInTrollStore(packageAt: url)
+    }
+
     public func catalogChanged() {
         catalog = nil
         for continuation in changeSubscribers.values { continuation.yield(()) }

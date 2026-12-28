@@ -12,6 +12,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = root
         window.makeKeyAndVisible()
         self.window = window
+        ConfigurationBackupController.reportStartupFailure()
         root.follow(connectionOptions.urlContexts)
     }
 

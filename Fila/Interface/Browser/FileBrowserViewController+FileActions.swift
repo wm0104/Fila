@@ -73,6 +73,11 @@ extension FileBrowserViewController {
         return UIMenu(title: title, children: FilaMenu.groups(editing, [delete]))
     }
 
+    func emptyTrash() {
+        guard isTrash, !items.isEmpty, !isLoading else { return }
+        delete(items.map(path(of:)), permanently: true)
+    }
+
     func emptyTrashAction() -> UIAction {
         let disabled = isTrash ? (items.isEmpty || isLoading) : !session.trashHasItems
         return UIAction(
@@ -107,12 +112,15 @@ extension FileBrowserViewController {
                 shell?.openInNewTab(directory)
             },
         ]
-        let display: [UIMenuElement] = [
+        var display: [UIMenuElement] = [
             layoutToggleAction(),
             compactLayoutToggleAction(),
             hiddenFilesToggleAction(),
             UIMenu(title: String(localized: "Sort By"), image: UIImage(systemName: "arrow.up.arrow.down"), children: sortMenuElements()),
         ]
+        if (try? DebianPackageBuilder.layout(in: directory, names: items.map(\.name))) != nil {
+            display.append(fileActions.packDebElement(for: directory, confirm: { $0() }))
+        }
         let narrow = traitCollection.horizontalSizeClass == .compact
         let isSandboxed = session.hello?.backend == .local(reach: .container)
         var tools: [UIMenuElement] = []
@@ -128,8 +136,10 @@ extension FileBrowserViewController {
                 image: UIImage(systemName: "tray.and.arrow.down.fill"),
             ) { _ in TransfersViewController.presentAsSheet() })
         }
+        tools.append(ConfigurationBackupController.action(directory: directory, from: self))
         tools.append(settingsMenuElement)
-        return FilaMenu.groups(creation, actions, display, tools, [emptyTrashAction()])
+        let destructive: [UIMenuElement] = isTrash ? [] : [emptyTrashAction()]
+        return FilaMenu.groups(creation, actions, display, tools, destructive)
     }
 
     private func layoutToggleAction() -> UIAction {
@@ -192,20 +202,6 @@ extension FileBrowserViewController {
             session.toggleFavorite(directory)
             if keepsMenuOpen { refreshMoreMenu() }
         }
-    }
-
-    func makeCurrentCrumbMenu() -> UIMenu {
-        var top: [UIMenuElement] = []
-        if session.hello?.backend != .local(reach: .container) {
-            top.append(UIAction(title: String(localized: "Go to Path…")) { [weak self] _ in self?.promptGoToPath() })
-        }
-        top.append(UIDeferredMenuElement.uncached { [weak self] in $0(self.map { [$0.favoriteToggleAction()] } ?? []) })
-        return UIMenu(children: [
-            UIMenu(options: .displayInline, children: top),
-            UIMenu(options: .displayInline, children: [
-                FilaMenu.favoriteItems { [weak self] in self?.open(directory: $0) },
-            ]),
-        ])
     }
 
     func makeCurrentCrumbPlacesMenu() -> UIMenu {
@@ -337,11 +333,13 @@ extension FileBrowserViewController {
     }
 
     func download(pasted text: String) {
-        guard let url = URLDownload.link(in: text) else { return promptDownload(initial: text) }
+        guard let url = URLDownload.link(in: text).flatMap({ DownloadURL.parse($0.absoluteString) }) else {
+            return promptDownload(initial: text)
+        }
         session.operations.download(url, into: downloadDirectory)
     }
 
-    func promptDownload(initial: String = "https://") {
+    func promptDownload(initial: String = "") {
         prompt(
             title: String(localized: "Download from URL"),
             message: downloadDirectory == directory
@@ -351,7 +349,11 @@ extension FileBrowserViewController {
             initial: initial,
             confirm: String(localized: "Download"),
         ) { [weak self] text in
-            guard let self, let url = URLDownload.link(in: text) else { return }
+            guard let self else { return }
+            guard let url = DownloadURL.parse(text) ?? URLDownload.link(in: text).flatMap({ DownloadURL.parse($0.absoluteString) }) else {
+                presentMessage(String(localized: "Operation Failed"), message: FailureMessage.text(for: URLError(.badURL)))
+                return
+            }
             session.operations.download(url, into: downloadDirectory)
         }
     }

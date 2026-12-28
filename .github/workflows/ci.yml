@@ -39,7 +39,7 @@ env:
   # higher one, which is the failure the packaging notes describe as "a plist
   # change that does not take". The floor carries the counter past the old
   # workflow's last run. Raise it, never lower it.
-  BUILD_NUMBER_FLOOR: "100"
+  BUILD_NUMBER_FLOOR: "1000"
 
 jobs:
   test:
@@ -53,10 +53,18 @@ jobs:
           sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-      - name: Test localization build checks
+      - name: Test localization and repository checks
         run: python3 -m unittest discover -s Scripts/Tests -v
       - name: Run host tests
         run: make harness
+      - name: Run app search host tests
+        run: python3 Scripts/test-app-search.py
+      - name: Run app viewer host tests
+        run: python3 Scripts/test-app-viewer.py
+      - name: Run app Debian packaging host tests
+        run: python3 Scripts/test-app-deb.py
+      - name: Run app TrollStore inbox host tests
+        run: python3 Scripts/test-app-trollstore.py
 
   # The two compositions are two cold builds of the same sources into two
   # DerivedData directories — neither reuses anything of the other's — so
